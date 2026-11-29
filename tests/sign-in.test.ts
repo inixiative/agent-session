@@ -112,6 +112,24 @@ describe('startSignIn', () => {
     await expect(signIn.url).rejects.toThrow('without a page');
   });
 
+  test('claude: a refused code ends the sign-in with what the CLI said', async () => {
+    const cli = fakeCli();
+    const signIn = startSignIn('claude', { profileDirectory: directory, spawn: cli.spawn });
+
+    cli.say(`${PAGE}\n`);
+    await signIn.url;
+    signIn.sendCode('not-a-code');
+    cli.say(
+      "\u001b[31m✘ OAuth error: That code wasn't accepted. Sign in again to get a new code.\u001b[0m\n\n Press Enter to retry\n",
+    );
+
+    await expect(signIn.result).rejects.toThrow(
+      "That code wasn't accepted. Sign in again to get a new code.",
+    );
+    expect(cli.isRunning()).toBe(false);
+    expect(() => signIn.sendCode('again')).toThrow('No sign-in is waiting');
+  });
+
   test('cancel ends the command, and no code can follow', async () => {
     const cli = fakeCli();
     const signIn = startSignIn('claude', { profileDirectory: directory, spawn: cli.spawn });

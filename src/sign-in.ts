@@ -53,6 +53,8 @@ const COMPETING_ENV = /^(ANTHROPIC_|OPENAI_|CODEX_|CLAUDE_CODE_|CLAUDE_CONFIG_DI
 const SETUP_TOKEN = /sk-ant-oat\d+-[A-Za-z0-9_-]{20,}/g;
 const SIGN_IN_URL = /https:\/\/[^\s"'<>]*(?:oauth|authorize|auth\.openai\.com)[^\s"'<>]*/i;
 const USER_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/;
+// why: `claude setup-token` reports a refused code and then waits on "Press Enter to retry" for ever.
+const REFUSED_CODE = /OAuth error:\s*([^\r\n]+)/;
 // why: the CLI places words with cursor-column moves, which would otherwise strip to run-together text.
 const CURSOR_COLUMN = new RegExp(`${String.fromCharCode(27)}\\[\\d*G`, 'g');
 
@@ -135,6 +137,7 @@ export const startSignIn = (runtime: SignInRuntime, options: SignInOptions): Sig
     let pending = '';
     let token: string | undefined;
     let page = false;
+    let refused: string | undefined;
     const take = (raw: string) => {
       // why: a token is matched with every escape removed, so a cursor move cannot split it.
       const bare = stripVTControlCharacters(raw);
@@ -151,6 +154,11 @@ export const startSignIn = (runtime: SignInRuntime, options: SignInOptions): Sig
       const code = deviceAuth && page && text.replace(SIGN_IN_URL, '').match(USER_CODE)?.[0];
       if (code) userCode.resolve(code);
       if (text) onOutput?.(text);
+      const refusal = runtime === 'claude' && !refused && text.match(REFUSED_CODE)?.[1]?.trim();
+      if (refusal) {
+        refused = refusal;
+        child?.kill();
+      }
     };
     for await (const chunk of child.output) {
       pending += decoder.decode(chunk, { stream: true });
@@ -162,6 +170,7 @@ export const startSignIn = (runtime: SignInRuntime, options: SignInOptions): Sig
     take(pending + decoder.decode());
     const exit = await child.exited;
     if (state === 'cancelled') throw Error('Sign-in cancelled');
+    if (refused) throw Error(refused);
     const command = argv.slice(0, 2).join(' ');
     if (exit !== 0) throw Error(`${command} did not finish`);
     if (runtime === 'codex') return readCodexTokens(profileDirectory);
