@@ -23,7 +23,7 @@
     "measure:primed": "bun scripts/measure-primed.ts",
     "record:muse": "bun scripts/record-muse.ts",
     "lint": "biome check .",
-    "prepare": "if git rev-parse --git-dir >/dev/null 2>&1; then lefthook install; fi",
+    "prepare": "if git rev-parse --git-dir >/dev/null 2>&1; then root=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")\"; if [ -x \"$root/node_modules/.bin/lefthook\" ]; then (cd \"$root\" && ./node_modules/.bin/lefthook install); fi; fi && if git rev-parse --git-dir >/dev/null 2>&1 && [ -x node_modules/.bin/inixiative-config ]; then bun ./node_modules/.bin/inixiative-config standards; fi",
     "probe:keeper": "bun scripts/probe-keeper.ts"
   },
   "keywords": [
