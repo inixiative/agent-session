@@ -200,7 +200,8 @@ export const startSignIn = (runtime: SignInRuntime, options: SignInOptions): Sig
       const typable = text && text.length <= 2_000 && !/[\p{Cc}]/u.test(text);
       if (!typable) throw Error('That is not a code');
       if (state !== 'running' || !child) throw Error('No sign-in is waiting');
-      child.write(`${text}\r`);
+      // why: Claude treats a long code and its trailing Return as one paste and waits for Enter.
+      child.write(runtime === 'claude' ? `\u001b[200~${text}\u001b[201~\r` : `${text}\r`);
     },
     cancel() {
       if (state !== 'running') return;

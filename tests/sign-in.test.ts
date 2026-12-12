@@ -65,13 +65,14 @@ describe('startSignIn', () => {
 
     cli.say(`\u001b[1mPaste\u001b[7Gcode\u001b[0m\n${PAGE}\n`);
     expect(await signIn.url).toBe(PAGE);
-    signIn.sendCode(' the-code ');
+    const code = `${'a'.repeat(48)}#${'b'.repeat(43)}`;
+    signIn.sendCode(` ${code} `);
     cli.say(`Your token:\n${TOKEN.slice(0, 20)}`);
     cli.say(`${TOKEN.slice(20)}\n`);
     cli.end(0);
 
     expect(await signIn.result).toEqual({ accessToken: TOKEN });
-    expect(cli.typed).toEqual(['the-code\r']);
+    expect(cli.typed).toEqual([`\u001b[200~${code}\u001b[201~\r`]);
     expect(cli.seen.argv).toEqual(['claude', 'setup-token']);
     expect(cli.seen.env).toEqual({ PATH: '/bin', CLAUDE_CONFIG_DIR: directory });
     expect(output.join('')).toContain('Paste code');
@@ -140,7 +141,12 @@ describe('startSignIn', () => {
     expect(() => signIn.sendCode('late')).toThrow('No sign-in is waiting');
   });
 
-  test.each(['', 'two\rlines', 'x'.repeat(2_001)])('refuses %j as a code', async (code) => {
+  test.each([
+    '',
+    'two\rlines',
+    'end\u001b[201~paste',
+    'x'.repeat(2_001),
+  ])('refuses %j as a code', async (code) => {
     const cli = fakeCli();
     const signIn = startSignIn('claude', { profileDirectory: directory, spawn: cli.spawn });
 
