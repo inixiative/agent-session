@@ -119,7 +119,12 @@ tag when one role runs under several instructions.
   a fresh thread (context + input, same instructions) and primes in the
   background. A key whose primed context is replaced before it ever served is
   volatile and primes again only once its context repeats. On Codex,
-  `prime(spec)` primes a key ahead of its first decision.
+  `prime(spec)` primes a key ahead of its first decision. With `priming: 'explicit'`,
+  a roster owner chooses which keys to retain. An uncached request runs inline
+  without replacing another revision. `isPrimed(spec)` checks the installed key,
+  revision and process generation. Subscription startup checks the selected model
+  and reasoning effort against the signed-in account. Primer and decision turns
+  check the model reported by the new thread before sending input.
 - **Concurrency**: decisions on one key run concurrently (forks are independent);
   priming is deduplicated per key and context. `maxBackgroundPrimes` (Codex,
   default 2) bounds primer turns outside the decision slots.

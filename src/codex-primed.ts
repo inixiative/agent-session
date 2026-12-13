@@ -140,6 +140,8 @@ export interface CodexPrimedConfig {
     cmd: string[],
     opts: { cwd: string; env: Record<string, string | undefined> },
   ) => PipedSubprocess | Promise<PipedSubprocess>;
+  /** Roster-managed hosts explicitly prime retained keys. Other misses only run inline. */
+  priming?: 'automatic' | 'explicit';
   /** Concurrent decision turns across all keys. Default 8. */
   maxConcurrent?: number;
   /** Primed sessions kept live; the least recently used idle key is evicted beyond this. Default 256. */
@@ -413,9 +415,19 @@ export class CodexPrimedSessions implements PrimedSessions {
     const hash = primeHash(spec),
       state = this._keyState(spec.key);
     state.lastHash = hash;
-    const current = this._sessions.get(spec.key);
-    if (current && current.hash === hash && current.generation === this._generation) return;
+    if (this.isPrimed(spec)) return;
     await this._primeInBackground(conn, spec, hash, state, true);
+  }
+
+  /** An in-flight primer or an old revision cannot answer a warm fork. */
+  isPrimed(spec: PrimeSpec): boolean {
+    const current = this._sessions.get(spec.key);
+    return (
+      !this._closed &&
+      !!current &&
+      current.hash === primeHash(spec) &&
+      current.generation === this._generation
+    );
   }
 
   async evict(key: string): Promise<void> {
@@ -565,6 +577,7 @@ export class CodexPrimedSessions implements PrimedSessions {
               'not-dispatched',
               true,
             );
+          await this._assertModelAndEffortAvailable(conn);
         }
         try {
           const limits = codexLimitSnapshot(
@@ -608,6 +621,55 @@ export class CodexPrimedSessions implements PrimedSessions {
       }
     })();
     return this._starting;
+  }
+
+  /** Check this login before spending a turn, including after a process restart. */
+  private async _assertModelAndEffortAvailable(conn: JsonRpcConnection): Promise<void> {
+    const { model, effort } = this._config;
+    const seen = new Set<string>();
+    const deadline = Date.now() + 15000;
+    let cursor: string | undefined;
+    do {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw Error('Codex model discovery timed out');
+      const page = object(await conn.request('model/list', { limit: 100, cursor }, remaining));
+      if (!Array.isArray(page?.data)) throw Error('Invalid Codex model list');
+      const match = page.data.map(object).find((row) => row?.model === model);
+      if (match) {
+        if (!effort) return;
+        const levels = match.supportedReasoningEfforts;
+        if (
+          Array.isArray(levels) &&
+          levels.some((level: unknown) => object(level)?.reasoningEffort === effort)
+        )
+          return;
+        throw new DecisionError(
+          'Unsupported effort for this Codex model',
+          'admission',
+          'not-dispatched',
+          true,
+        );
+      }
+      if (!page.nextCursor) break;
+      if (typeof page.nextCursor !== 'string' || seen.has(page.nextCursor))
+        throw Error('Invalid Codex model cursor');
+      cursor = page.nextCursor;
+      seen.add(cursor);
+    } while (cursor);
+    throw new DecisionError(
+      'Model unavailable on this ChatGPT account',
+      'model-missing',
+      'not-dispatched',
+      true,
+      undefined,
+      {
+        cause: new NativeModelMissingError(
+          'codex-app-server',
+          model,
+          'Model absent from account model list',
+        ),
+      },
+    );
   }
 
   /** Delete persisted primed threads a crashed host left in this private directory. */
@@ -1052,6 +1114,18 @@ export class CodexPrimedSessions implements PrimedSessions {
     };
   }
 
+  private _assertDecisionThread(response: Record<string, unknown> | undefined): void {
+    const leaked = instructionSources(response);
+    if (leaked) throw instructionLeak(leaked);
+    if (this._config.requireSubscription && response?.model !== this._config.model)
+      throw new DecisionError(
+        'Codex opened a different decision model',
+        'model-missing',
+        'not-dispatched',
+        true,
+      );
+  }
+
   /** Run the primer on a new persisted thread. The caller decides whether to install it. */
   private async _prime(
     conn: JsonRpcConnection,
@@ -1060,8 +1134,7 @@ export class CodexPrimedSessions implements PrimedSessions {
     deadline: number,
     signal?: AbortSignal,
   ): Promise<Primed> {
-    const generation = this._generation,
-      t0 = performance.now();
+    const generation = this._generation;
     const started = object(
       await conn.request(
         'thread/start',
@@ -1077,10 +1150,11 @@ export class CodexPrimedSessions implements PrimedSessions {
         'not-dispatched',
         true,
       );
-    const leaked = instructionSources(started);
-    if (leaked) {
+    try {
+      this._assertDecisionThread(started);
+    } catch (error) {
       void conn.request('thread/delete', { threadId: baseId }, 10_000).catch(() => undefined);
-      throw instructionLeak(leaked);
+      throw error;
     }
     const branch = this._branch(conn, baseId, spec.key);
     let ok = false;
@@ -1156,7 +1230,6 @@ export class CodexPrimedSessions implements PrimedSessions {
       inUse: 0,
       servedWarm: false,
     };
-    this._emit({ type: 'primed', key: spec.key, hash, ms: Math.round(performance.now() - t0) });
     return primed;
   }
 
@@ -1189,8 +1262,16 @@ export class CodexPrimedSessions implements PrimedSessions {
       let release: (() => void) | undefined;
       try {
         release = await this._primeSlots.acquire(Date.now() + this._config.timeoutMs);
-        if (this._closed || this._conn !== conn || state.lastHash !== hash) return;
+        if (
+          this._closed ||
+          this._conn !== conn ||
+          this._keys.get(spec.key) !== state ||
+          state.lastHash !== hash
+        )
+          return;
+        await this._checkLimits();
         await this._makeRoom(spec.key);
+        const t0 = performance.now();
         const primed = await this._prime(conn, spec, hash, Date.now() + this._config.timeoutMs);
         const current = this._sessions.get(spec.key);
         // Stale by the time it is ready: the key was evicted, a newer context arrived, the process changed,
@@ -1209,6 +1290,7 @@ export class CodexPrimedSessions implements PrimedSessions {
         }
         if (current) this._retire(current, 'reprime', state);
         this._sessions.set(spec.key, primed);
+        this._emit({ type: 'primed', key: spec.key, hash, ms: Math.round(performance.now() - t0) });
       } catch {
         /* priming is best-effort: decisions keep running inline */
       } finally {
@@ -1281,6 +1363,8 @@ export class CodexPrimedSessions implements PrimedSessions {
     const hash = primeHash(spec),
       state = this._keyState(spec.key);
     let session = this._sessions.get(spec.key);
+    if (session && session.hash !== hash && this._config.priming === 'explicit')
+      session = undefined;
     if (session && (session.hash !== hash || session.generation !== this._generation)) {
       // The context changed: the old primed session no longer matches. Retire it; prime the new one off-path.
       if (session.generation === this._generation) this._retire(session, 'reprime', state);
@@ -1289,8 +1373,10 @@ export class CodexPrimedSessions implements PrimedSessions {
     }
     const prime: 'warm' | 'cold' = session ? 'warm' : 'cold',
       primeMs = 0;
-    if (!session && spec.context) void this._primeInBackground(conn, spec, hash, state);
-    state.lastHash = hash;
+    if (this._config.priming !== 'explicit') {
+      if (!session && spec.context) void this._primeInBackground(conn, spec, hash, state);
+      state.lastHash = hash;
+    }
     if (session) {
       session.inUse++;
       session.lastUsed = Date.now();
@@ -1326,8 +1412,7 @@ export class CodexPrimedSessions implements PrimedSessions {
       );
       const id = object(response?.thread)?.id;
       if (typeof id !== 'string' || !id) throw Error('Codex returned no decision thread');
-      const leaked = instructionSources(response);
-      if (leaked) throw instructionLeak(leaked);
+      this._assertDecisionThread(response);
       model ??= typeof response?.model === 'string' ? response.model : undefined;
       return { threadId: id, branch: this._branch(conn, id, spec.key) };
     };

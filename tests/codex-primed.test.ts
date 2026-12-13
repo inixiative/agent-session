@@ -26,6 +26,8 @@ type Behavior =
 interface DoubleOptions {
   account?: string;
   blocked?: boolean;
+  threadModel?: string;
+  forkModel?: string;
   orphans?: string[];
   behavior?: (input: string, occurrence: number) => Behavior;
   forkError?: boolean;
@@ -63,6 +65,17 @@ function appServer(opts: DoubleOptions = {}) {
                 ? { type: 'apiKey' }
                 : { type: 'chatgpt', email: 'PRIVATE@example.com', planType: 'pro' },
           });
+        case 'model/list':
+          return reply(
+            p.cursor === 'more'
+              ? {
+                  data: [
+                    { model: 'gpt-test', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+                  ],
+                  nextCursor: null,
+                }
+              : { data: [], nextCursor: 'more' },
+          );
         case 'account/rateLimits/read':
           return reply({
             ordinaryUsageAllowed: !opts.blocked,
@@ -88,7 +101,7 @@ function appServer(opts: DoubleOptions = {}) {
           });
           return reply({
             thread: { id, status: { type: 'idle' }, turns: [] },
-            model: 'gpt-observed',
+            model: opts.threadModel ?? 'gpt-test',
             instructionSources: opts.instructionSources ?? [],
           });
         }
@@ -104,7 +117,7 @@ function appServer(opts: DoubleOptions = {}) {
           });
           return reply({
             thread: { id, status: { type: 'idle' }, turns: [] },
-            model: 'gpt-observed',
+            model: opts.forkModel ?? opts.threadModel ?? 'gpt-test',
             instructionSources: opts.instructionSources ?? [],
           });
         }
@@ -239,6 +252,73 @@ function host(
 const spec = { key: 't1:aux:domain:api', instructions: 'ROLE', context: 'DOMAIN CACHE' };
 
 describe('CodexPrimedSessions', () => {
+  test('validates model and effort before even a primer on a subscription', async () => {
+    for (const invalid of [{ model: 'absent' }, { effort: 'high' }]) {
+      const d = appServer();
+      const { h } = host(d, invalid);
+      await expect(h.prime(spec)).rejects.toMatchObject({
+        reason: invalid.model ? 'model-missing' : 'admission',
+        dispatch: 'not-dispatched',
+      });
+      expect(d.requests('model/list')).toHaveLength(2);
+      expect(d.requests('thread/start')).toHaveLength(0);
+      expect(d.requests('turn/start')).toHaveLength(0);
+    }
+  });
+
+  test('publishes primed only after installation, including replacement', async () => {
+    const d = appServer();
+    const held: number[] = [];
+    const { h } = host(d, {
+      onEvent: (e) => {
+        if (e.type === 'primed') held.push(h.snapshot().sessions);
+      },
+    });
+    await h.prime(spec);
+    await h.prime({ ...spec, context: 'new' });
+    expect(held).toEqual([1, 1]);
+  });
+
+  test('refuses a blocked primer and unexpected thread models before turn/start', async () => {
+    for (const opts of [{ blocked: true }, { threadModel: 'wrong' }]) {
+      const d = appServer(opts);
+      const { h } = host(d);
+      await h.prime(spec);
+      expect(h.isPrimed(spec)).toBe(false);
+      if (opts.blocked) expect(d.requests('thread/start')).toHaveLength(0);
+      await expect(h.decide(spec, { input: 'ask' })).rejects.toMatchObject({
+        dispatch: 'not-dispatched',
+      });
+      expect(d.requests('turn/start')).toHaveLength(0);
+    }
+  });
+
+  test('rechecks the model on the fork before sending decision input', async () => {
+    const d = appServer({ forkModel: 'other' });
+    const { h } = host(d);
+    await h.prime(spec);
+    await expect(h.decide(spec, { input: 'question' })).rejects.toMatchObject({
+      reason: 'model-missing',
+      dispatch: 'not-dispatched',
+    });
+    expect(d.requests('turn/start')).toHaveLength(1);
+  });
+
+  test('explicit retention serves additional keys inline without displacing primed keys', async () => {
+    const d = appServer();
+    const { h } = host(d, { priming: 'explicit', maxSessions: 1 });
+    await h.prime(spec);
+    expect(h.isPrimed({ ...spec, context: 'changed' })).toBe(false);
+    const extra = { ...spec, key: 'extra' };
+    expect((await h.decide(extra, { input: 'question' })).prime).toBe('cold');
+    expect((await h.decide({ ...spec, context: 'old' }, { input: 'late' })).prime).toBe('cold');
+    expect(h.isPrimed(spec)).toBe(true);
+    expect(h.isPrimed(extra)).toBe(false);
+    expect(d.requests('thread/start').filter((r) => !r.params.ephemeral)).toHaveLength(1);
+    await h.evict(spec.key);
+    expect(h.isPrimed(spec)).toBe(false);
+  });
+
   test('launch disables tool surfaces and strips API keys; the account must be a ChatGPT login', async () => {
     const argv = codexDecisionLaunchArgs();
     expect(argv).toEqual(
@@ -293,7 +373,7 @@ describe('CodexPrimedSessions', () => {
     expect(first).toMatchObject({
       content: 'decided: q1',
       prime: 'cold',
-      model: 'gpt-observed',
+      model: 'gpt-test',
       tokens: { input: 20, cacheRead: 80, output: 5, thinking: 1 },
     });
     // The inline decision carried the context itself, on an ephemeral thread with the role instructions.
