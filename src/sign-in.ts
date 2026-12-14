@@ -99,6 +99,20 @@ const onTerminal = (argv: string[], env: Record<string, string | undefined>): Si
   };
 };
 
+export function codexAuthFile(login: { idToken: string; accessToken: string; accountId: string }) {
+  return {
+    OPENAI_API_KEY: null,
+    auth_mode: 'chatgpt',
+    tokens: {
+      id_token: login.idToken,
+      access_token: login.accessToken,
+      account_id: login.accountId,
+      refresh_token: '',
+    },
+    last_refresh: new Date().toISOString(),
+  };
+}
+
 const readCodexTokens = (directory: string): SignInTokens => {
   const file = join(directory, 'auth.json');
   if (!existsSync(file)) throw Error('codex login left no ChatGPT login');
