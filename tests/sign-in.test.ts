@@ -184,3 +184,107 @@ describe('startSignIn', () => {
     expect(cli.isRunning()).toBe(false);
   });
 });
+
+describe('Antigravity native profile', () => {
+  const consent = 'https://accounts.google.com/o/oauth2/auth?state=test&code_challenge=challenge';
+  function login() {
+    const cli = fakeCli();
+    const status = fakeCli();
+    const output: string[] = [];
+    const signIn = startSignIn('agy', {
+      profileDirectory: directory,
+      env: {
+        PATH: '/bin',
+        HOME: '/other',
+        XDG_CONFIG_HOME: '/other',
+        GEMINI_API_KEY: 'metered',
+        GOOGLE_API_KEY: 'metered',
+        GOOGLE_APPLICATION_CREDENTIALS: '/other/key',
+        GOOGLE_GENAI_USE_VERTEXAI: '1',
+        AGY_ACP_CCPA_PROJECT: 'other',
+        KINGDOM_BOOTSTRAP_TOKEN: 'private',
+      },
+      onOutput: (line) => output.push(line),
+      spawn: (args, env) =>
+        args[2] === '--status' ? status.spawn(args, env) : cli.spawn(args, env),
+    });
+    return { cli, status, output, signIn };
+  }
+  test('accepts only Google consent and keeps the authorization code and profile private', async () => {
+    const { cli, status, output, signIn } = login();
+    expect(cli.seen.argv).toEqual(['agy', 'login', '--no-browser']);
+    expect(cli.seen.env).toEqual({
+      PATH: '/bin',
+      HOME: directory,
+      AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+      XDG_CONFIG_HOME: join(directory, '.config'),
+      XDG_CACHE_HOME: join(directory, '.cache'),
+      XDG_DATA_HOME: join(directory, '.local', 'share'),
+    });
+    expect(() => signIn.sendCode('early')).toThrow();
+    cli.say(`${consent.replace('google.com', 'google.com.example.org')}\n`);
+    cli.say(consent.slice(0, 44));
+    cli.say(`${consent.slice(44)}\n`);
+    expect(await signIn.url).toBe(consent);
+    expect(() => signIn.sendCode('bad\ncode')).toThrow();
+    signIn.sendCode('private-code');
+    expect(() => signIn.sendCode('replay')).toThrow();
+    expect(cli.typed).toEqual(['private-code\r']);
+    cli.say('private-code\n');
+    cli.end(0);
+    status.say('signed-in user\n');
+    status.end(0);
+    expect(await signIn.result).toEqual({ runtime: 'agy' });
+    expect(status.seen.argv).toEqual(['agy', 'login', '--status']);
+    expect(status.seen.env).toEqual(cli.seen.env);
+    expect(output).toEqual([]);
+  });
+  test('finds the consent URL even after a partial URL in the same terminal write', async () => {
+    const { cli, signIn } = login();
+    cli.say(`${consent.split('?')[0]}\n${consent}\n`);
+    expect(await signIn.url).toBe(consent);
+    signIn.cancel();
+    await expect(signIn.result).rejects.toThrow('cancelled');
+  });
+  test('a zero exit alone cannot activate a previous profile', async () => {
+    const { cli, signIn } = login();
+    cli.end(0);
+    await expect(signIn.result).rejects.toThrow('new sign-in');
+  });
+  test('refuses a failed login check without revealing account details', async () => {
+    const { cli, status, signIn, output } = login();
+    cli.say(`${consent}\n`);
+    await signIn.url;
+    signIn.sendCode('wrong');
+    cli.end(0);
+    status.say('account details\n');
+    status.end(1);
+    await expect(signIn.result).rejects.toThrow('could not be verified');
+    expect(output).toEqual([]);
+  });
+  test('cancellation terminates the login and cannot be resumed', async () => {
+    const { signIn, cli } = login();
+    signIn.cancel();
+    await expect(signIn.result).rejects.toThrow('cancelled');
+    expect(cli.isRunning()).toBe(false);
+    expect(() => signIn.sendCode('late')).toThrow();
+  });
+  test('cancellation while checking the native session stops verification', async () => {
+    const { cli, status, signIn } = login();
+    cli.say(`${consent}\n`);
+    await signIn.url;
+    signIn.sendCode('code');
+    cli.end(0);
+    await Bun.sleep(0);
+    expect(status.seen.argv).toEqual(['agy', 'login', '--status']);
+    signIn.cancel();
+    await expect(signIn.result).rejects.toThrow('cancelled');
+    expect(status.isRunning()).toBe(false);
+  });
+  test('rejects a shared home before launching', async () => {
+    const cli = fakeCli();
+    const signIn = startSignIn('agy', { profileDirectory: '.', spawn: cli.spawn });
+    await expect(signIn.result).rejects.toThrow('private profile');
+    expect(cli.seen.argv).toEqual([]);
+  });
+});
