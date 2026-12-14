@@ -68,3 +68,12 @@ test('incomplete event frames are not valid completions', () => {
   const bytes = new TextEncoder().encode('data: ' + JSON.stringify(completed));
   expect(() => gatewayEvents(bytes)).toThrow();
 });
+
+test('Gemini running token counts do not replace the final usage report', () => {
+  const partial = {
+    usageMetadata: { promptTokenCount: 31, candidatesTokenCount: 1 },
+    candidates: [{ content: { parts: [{ text: 'a' }] } }],
+  };
+  expect(decodeGateway('gemini', 'm', [partial, candidate, usage]).tokens?.output).toBe(10);
+  expect(decodeGateway('gemini', 'm', [partial, candidate]).tokens).toBeUndefined();
+});
