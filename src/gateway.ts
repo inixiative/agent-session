@@ -37,7 +37,7 @@ const responseEvent = z.object({
           output_tokens: count,
           input_tokens_details: z.object({ cached_tokens: count }).optional(),
         })
-        .optional(),
+        .nullish(),
     })
     .optional(),
 });
@@ -124,7 +124,7 @@ export function decodeGateway(runtime: 'codex' | 'gemini', model: string, frames
       if (candidate.finishReason !== 'STOP') throw new GatewayError('incomplete');
       finished = true;
     }
-    if (usageMetadata) {
+    if (finished && usageMetadata) {
       const cacheRead = usageMetadata.cachedContentTokenCount ?? 0;
       tokens = {
         input: usageMetadata.promptTokenCount - cacheRead,
