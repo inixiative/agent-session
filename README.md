@@ -221,10 +221,16 @@ any instruction source is refused.
 Codex hosts every key as a thread of one `app-server` process per account and
 forks the primed thread per cycle; Claude holds a key's instructions and context
 in the system prompt and runs each decision in a fresh session over it, with a
-pre-spawned spare. The system prompt is cached for an hour and each decision's
-input for five minutes (`CLAUDE_DECISION_CACHE_ENV`). Measured on a ChatGPT login: warm Codex decisions 2.45 s
-median vs 3.9 s for `codex exec` per decision, with 34% fewer input tokens; warm
-Claude (haiku) decisions 1.95 s with the whole primed prefix read from cache.
+pre-spawned spare; Gemini (`GeminiPrimedSessions`) multiplexes ephemeral
+text-only ACP sessions over one warm `agy acp --stdio` process with a private
+`text-only` agent (`tools: []`) and `--include-default-customizations=false`
+(eliminating per-call CLI boot and ~7.9k unused tool-declaration tokens). The
+system prompt is cached for an hour and each decision's input for five minutes
+(`CLAUDE_DECISION_CACHE_ENV`). Measured on a ChatGPT login: warm Codex decisions
+2.45 s median vs 3.9 s for `codex exec` per decision, with 34% fewer input
+tokens; warm Claude (haiku) decisions 1.95 s with the whole primed prefix read
+from cache; warm Gemini (hydrogen, 76 parallel regions) 3.0 s median vs 14.2 s
+for cold `agy` spawns.
 
 ### In the main session's own process (Claude)
 

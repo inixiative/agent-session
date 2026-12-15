@@ -33,6 +33,7 @@ import {
 import { nativeModelMissing, type SessionResult, SessionTurnError } from './harness-session';
 import { fullWindowsResetAt, type LimitSnapshot, mergeLimits } from './limits';
 import {
+  composeStandingContext,
   DecisionError,
   type DecisionRequest,
   type DecisionResult,
@@ -56,9 +57,6 @@ export const CLAUDE_DECISION_CACHE_ENV: Readonly<Record<string, string>> = Objec
   CLAUDE_CODE_PROMPT_CACHE_TTL: '1h',
   CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL: '5m',
 });
-
-/** Introduces a key's stable owned context in its system prompt. */
-const STANDING_CONTEXT_HEADING = 'Standing context for the decisions that follow:';
 
 export interface ClaudePrimedConfig {
   bin?: string;
@@ -316,9 +314,7 @@ export class ClaudePrimedSessions implements PrimedSessions {
     const primed: Primed = {
       key: spec.key,
       hash,
-      instructions: spec.context
-        ? `${spec.instructions}\n\n${STANDING_CONTEXT_HEADING}\n\n${spec.context}`
-        : spec.instructions,
+      instructions: composeStandingContext(spec),
       lastUsed: Date.now(),
       inUse: 0,
     };

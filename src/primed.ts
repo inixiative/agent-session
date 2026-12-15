@@ -32,10 +32,12 @@ export interface PrimeSpec {
   readonly hash?: string;
 }
 
+export type PrimedRuntime = 'codex' | 'claude' | 'gemini';
+
 export interface DecisionAdmission {
   readonly admissionId: string;
   readonly key: string;
-  readonly runtime: 'codex' | 'claude';
+  readonly runtime: PrimedRuntime;
   /** Native identity of the branch the decision will run on, when known before the write. */
   readonly threadId?: string;
 }
@@ -178,7 +180,7 @@ export type PrimedEvent =
     };
 
 export interface PrimedSnapshot {
-  readonly runtime: 'codex' | 'claude';
+  readonly runtime: PrimedRuntime;
   readonly closed: boolean;
   readonly generation: number;
   readonly processAlive: boolean;
@@ -219,7 +221,7 @@ export interface InSessionRoleDown {
 }
 
 export interface PrimedSessions {
-  readonly runtime: 'codex' | 'claude';
+  readonly runtime: PrimedRuntime;
   decide(spec: PrimeSpec, request: DecisionRequest): Promise<DecisionResult>;
   /** Drop a key's primed session; the next decision re-primes it. */
   evict(key: string): Promise<void>;
@@ -230,6 +232,15 @@ export interface PrimedSessions {
   limits(): LimitSnapshot | undefined;
   snapshot(): PrimedSnapshot;
   close(): Promise<void>;
+}
+
+const STANDING_CONTEXT_HEADING = 'Standing context for the decisions that follow:';
+
+/** Compose role instructions with optional standing owned context for system-prompt primed hosts. */
+export function composeStandingContext(spec: Pick<PrimeSpec, 'instructions' | 'context'>): string {
+  return spec.context
+    ? `${spec.instructions}\n\n${STANDING_CONTEXT_HEADING}\n\n${spec.context}`
+    : spec.instructions;
 }
 
 export function primeHash(spec: PrimeSpec): string {

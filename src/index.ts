@@ -24,13 +24,15 @@ export {
   type AcpConfigOption,
   type AcpMcpServer,
   type AcpServerCapabilities,
+  AGY_COMPETING_ENV,
+  GEMINI_CLI_COMPETING_ENV,
+} from './acp-protocol';
+export {
   AcpSession,
   type AcpSessionConfig,
   type AcpSpawn,
-  AGY_COMPETING_ENV,
   type AgyAcpLaunchOptions,
   agyAcpLaunch,
-  GEMINI_CLI_COMPETING_ENV,
   type GeminiCliAcpLaunchOptions,
   geminiCliAcpLaunch,
 } from './acp-session';
@@ -90,6 +92,7 @@ export {
   codexPermissions,
   type HostPermissionMode,
 } from './codex-session';
+export { type GeminiPrimedConfig, GeminiPrimedSessions } from './gemini-primed';
 // The provider-agnostic interface + event taxonomy.
 export * from './harness-session';
 export {
@@ -174,6 +177,7 @@ export {
   type InSessionCapacity,
   type InSessionRoleDown,
   type PrimedEvent,
+  type PrimedRuntime,
   type PrimedSessions,
   type PrimedSnapshot,
   type PrimeSpec,
