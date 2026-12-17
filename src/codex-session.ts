@@ -1557,7 +1557,18 @@ export class CodexAppServerSession implements HarnessSession {
         return unowned('unrecognized-event');
       // `last` is a snapshot, not an additive delta. Total accounting happens once
       // when the original native turn and RPC settle; absent usage stays absent.
-      a.tokens = { input: last.inputTokens, output: last.outputTokens };
+      // Codex inputTokens includes cachedInputTokens; normalize to uncached input + clamped cacheRead.
+      const nonNegInt = (v: unknown) =>
+        typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+      const rawCached = nonNegInt(last.cachedInputTokens);
+      const cacheRead = rawCached !== undefined ? Math.min(rawCached, last.inputTokens) : undefined;
+      const thinking = nonNegInt(last.reasoningOutputTokens);
+      a.tokens = {
+        input: last.inputTokens - (cacheRead ?? 0),
+        output: last.outputTokens,
+        ...(cacheRead !== undefined ? { cacheRead } : {}),
+        ...(thinking !== undefined ? { thinking } : {}),
+      };
       return status();
     }
     if (method === 'item/agentMessage/delta' || method === 'item/commandExecution/outputDelta') {

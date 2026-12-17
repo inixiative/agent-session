@@ -123,6 +123,7 @@ export {
   claudeUsageSnapshot,
   codexLimitSnapshot,
   fullWindowsResetAt,
+  geminiUsageSnapshot,
   type LimitRuntime,
   type LimitSnapshot,
   type LimitWindow,
@@ -130,7 +131,14 @@ export {
   mergeLimits,
   museLimitSnapshot,
 } from './limits';
-export { type LimitProbeOptions, probeClaudeLimits, probeCodexLimits } from './limits-probe';
+export {
+  type LimitProbeOptions,
+  type ProbeableLimitRuntime,
+  probeClaudeLimits,
+  probeCodexLimits,
+  probeGeminiLimits,
+  probeLimits,
+} from './limits-probe';
 export { MUSE_COMPETING_ENV } from './muse-env';
 // Muse Code adapter: one `muse serve` host per session through Meta's @muse-code/sdk.
 export {

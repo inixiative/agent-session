@@ -4,7 +4,12 @@
 import { ClaudeCodeSession, type ClaudeCodeSessionConfig } from './claude-code-session';
 import type { CodexSpawn, PipedSubprocess } from './codex-session';
 import { JsonRpcConnection } from './json-rpc';
-import { codexLimitSnapshot, type LimitSnapshot } from './limits';
+import {
+  codexLimitSnapshot,
+  geminiUsageSnapshot,
+  type LimitRuntime,
+  type LimitSnapshot,
+} from './limits';
 
 export interface LimitProbeOptions {
   bin?: string;
@@ -75,4 +80,63 @@ export async function probeClaudeLimits(
   } finally {
     session.kill();
   }
+}
+
+/** `agy usage` → Gemini Models LimitSnapshot (`usedPercent = 100 - remaining`). */
+export async function probeGeminiLimits(
+  options: LimitProbeOptions & { spawn?: CodexSpawn } = {},
+): Promise<LimitSnapshot | undefined> {
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const argv = [options.bin ?? 'agy', 'usage'];
+  const env: Record<string, string | undefined> = { ...process.env, ...options.env };
+  for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+  const cwd = options.cwd ?? process.cwd();
+  let proc: PipedSubprocess | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    proc = options.spawn
+      ? options.spawn(argv, { cwd, env })
+      : (Bun.spawn(argv, {
+          cwd,
+          env,
+          stdin: 'ignore',
+          stdout: 'pipe',
+          stderr: 'ignore',
+        }) as unknown as PipedSubprocess);
+    const readOut = new Response(proc.stdout as ReadableStream<Uint8Array>).text();
+    const result = await Promise.race([
+      Promise.all([readOut, proc.exited]).then(([stdout, code]) => ({ stdout, code })),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('agy usage timed out')), timeoutMs);
+      }),
+    ]);
+    if (result.code !== 0) return undefined;
+    return geminiUsageSnapshot(result.stdout);
+  } catch {
+    return undefined;
+  } finally {
+    if (timer) clearTimeout(timer);
+    try {
+      proc?.kill();
+    } catch {}
+  }
+}
+
+export type ProbeableLimitRuntime = Exclude<LimitRuntime, 'muse'>;
+
+const limitProbes: Record<
+  ProbeableLimitRuntime,
+  (options?: LimitProbeOptions) => Promise<LimitSnapshot | undefined>
+> = {
+  claude: probeClaudeLimits,
+  codex: probeCodexLimits,
+  gemini: probeGeminiLimits,
+};
+
+/** Dispatch a one-shot subscription limit poll for runtimes that support CLI probing. */
+export function probeLimits(
+  runtime: ProbeableLimitRuntime,
+  options?: LimitProbeOptions,
+): Promise<LimitSnapshot | undefined> {
+  return limitProbes[runtime](options);
 }

@@ -589,6 +589,30 @@ test('app-server owned shell items stream once with IDs; repeated usage snapshot
   expect(f.session.totalTokens).toEqual({ input: 10, output: 2 });
 });
 
+test('app-server tokenUsage uncollapses cachedInputTokens and reasoningOutputTokens into SessionTokens', async () => {
+  const f = fixture();
+  await f.session.start();
+  const pending = f.session.send('inspect');
+  await tick();
+  f.rpc();
+  f.begin();
+  f.notify('thread/tokenUsage/updated', {
+    turnId: 'turn-one',
+    tokenUsage: {
+      last: {
+        inputTokens: 1000,
+        cachedInputTokens: 800,
+        outputTokens: 120,
+        reasoningOutputTokens: 90,
+      },
+    },
+  });
+  f.text('ok');
+  f.terminal();
+  const result = await pending;
+  expect(result.tokens).toEqual({ input: 200, output: 120, cacheRead: 800, thinking: 90 });
+});
+
 test('app-server sub-agents: a spawn is a subagent event, the child thread is tagged with it, a close ends it', async () => {
   const f = fixture();
   await f.session.start();

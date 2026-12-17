@@ -6,9 +6,12 @@ import {
   codexLimitSnapshot,
   DEFAULT_STRATEGY,
   fullWindowsResetAt,
+  geminiUsageSnapshot,
   limitUtilization,
   mergeLimits,
   type OrderBy,
+  probeGeminiLimits,
+  probeLimits,
   ROUTING_STRATEGIES,
   type RoutingField,
   type RoutingStrategy,
@@ -185,6 +188,95 @@ describe('limit snapshots', () => {
     ).toBe(true);
     expect(mergeLimits(blocked, { ...base, observedAt: 5 }).blocked).toBeUndefined();
     expect(limitUtilization(merged, 0)).toBe(30);
+  });
+
+  test('Gemini agy usage parses piped ISO output, inverts remaining %, dedupes by id, ignores third-party rows', () => {
+    const piped = [
+      'Gemini Models\tWeekly Limit Remaining\t65%\t2026-12-20T17:24:51Z',
+      'Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-17T19:07:00Z',
+      'Claude and GPT models\tWeekly Limit Remaining\t10%',
+      'Claude and GPT models\tFive Hour Limit Remaining\t0%',
+    ].join('\n');
+    expect(geminiUsageSnapshot(piped, 42)).toEqual({
+      runtime: 'gemini',
+      source: 'poll',
+      observedAt: 42,
+      blocked: false,
+      windows: [
+        {
+          id: 'weekly',
+          usedPercent: 35,
+          resetsAt: Date.parse('2026-12-20T17:24:51Z'),
+          windowMinutes: 10_080,
+        },
+        {
+          id: 'five_hour',
+          usedPercent: 2,
+          resetsAt: Date.parse('2026-12-17T19:07:00Z'),
+          windowMinutes: 300,
+        },
+      ],
+    });
+
+    // Fresh/Workspace row without a reset timestamp still keeps windowMinutes and blocks at 0% remaining.
+    const noReset = [
+      'Gemini Models\tWeekly Limit Remaining\t0%',
+      'Gemini Models\tFive Hour Limit Remaining\t75%',
+      'Gemini Models\tFive Hour Limit Remaining\t80%',
+    ].join('\n');
+    expect(geminiUsageSnapshot(noReset, 7)).toEqual({
+      runtime: 'gemini',
+      source: 'poll',
+      observedAt: 7,
+      blocked: true,
+      windows: [
+        { id: 'weekly', usedPercent: 100, windowMinutes: 10_080 },
+        { id: 'five_hour', usedPercent: 20, windowMinutes: 300 },
+      ],
+    });
+    expect(
+      geminiUsageSnapshot('Claude and GPT models\tWeekly Limit Remaining\t50%'),
+    ).toBeUndefined();
+  });
+
+  test('probeGeminiLimits reads agy usage via spawn and catches synchronous spawn failures', async () => {
+    const mockSpawn = () => {
+      const stdout = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              'Gemini Models\tFive Hour Limit Remaining\t88%\t2026-12-17T19:07:00Z\n',
+            ),
+          );
+          controller.close();
+        },
+      });
+      return {
+        stdin: { write() {}, end() {} },
+        stdout,
+        stderr: new ReadableStream({
+          start(c) {
+            c.close();
+          },
+        }),
+        exited: Promise.resolve(0),
+        kill() {},
+      };
+    };
+    const snap = await probeGeminiLimits({ spawn: mockSpawn as never });
+    expect(snap).toMatchObject({
+      runtime: 'gemini',
+      source: 'poll',
+      blocked: false,
+      windows: [{ id: 'five_hour', usedPercent: 12, windowMinutes: 300 }],
+    });
+    const missing = await probeGeminiLimits({
+      spawn: (() => {
+        throw new Error('ENOENT');
+      }) as never,
+    });
+    expect(missing).toBeUndefined();
+    expect(typeof probeLimits).toBe('function');
   });
 });
 

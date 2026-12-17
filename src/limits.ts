@@ -1,10 +1,10 @@
 // Subscription usage limits, normalized across runtimes. Account identity
 // (email, account/organization IDs) is never read into a snapshot.
 
-export type LimitRuntime = 'claude' | 'codex' | 'muse';
+export type LimitRuntime = 'claude' | 'codex' | 'muse' | 'gemini';
 
 export interface LimitWindow {
-  /** Stable per runtime: Claude `five_hour`/`seven_day`/…, Codex `primary`/`secondary`, Muse `window`/`weekly`. */
+  /** Stable per runtime: Claude `five_hour`/`seven_day`/…, Codex `primary`/`secondary`, Muse `window`/`weekly`, Gemini `five_hour`/`weekly`. */
   readonly id: string;
   /** 0–100. */
   readonly usedPercent: number;
@@ -176,6 +176,43 @@ export function claudeRateLimitSnapshot(
     windows: [...windows.values()],
     ...(blocked !== undefined ? { blocked } : {}),
     ...(blocked && type ? { reachedType: type } : {}),
+  };
+}
+
+/**
+ * Antigravity CLI (`agy usage`) piped stdout → LimitSnapshot for the `Gemini Models` rows only.
+ * `agy usage` reports Remaining %; invert into `usedPercent = 100 - remaining`.
+ * Account identity is never read.
+ */
+export function geminiUsageSnapshot(
+  output: string,
+  observedAt = Date.now(),
+): LimitSnapshot | undefined {
+  const byId = new Map<string, LimitWindow>();
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim();
+    const match =
+      /^Gemini Models(?:\t|\s{2,})(Five Hour|Weekly) Limit Remaining(?:\t|\s+)(\d+(?:\.\d+)?)%(?:(?:\t|\s+)(.+))?$/.exec(
+        line,
+      );
+    if (!match) continue;
+    const [, kind, pctStr, resetStr] = match;
+    const remaining = percent(Number(pctStr));
+    if (remaining === undefined) continue;
+    const isFiveHour = kind === 'Five Hour';
+    const id = isFiveHour ? 'five_hour' : 'weekly';
+    const resetsAt = resetStr ? isoTime(resetStr.trim()) : undefined;
+    for (const item of window(id, 100 - remaining, resetsAt, isFiveHour ? 300 : 10_080))
+      byId.set(id, item);
+  }
+  const windows = [...byId.values()];
+  if (!windows.length) return undefined;
+  return {
+    runtime: 'gemini',
+    source: 'poll',
+    observedAt,
+    windows,
+    blocked: windows.some((w) => w.usedPercent >= 100),
   };
 }
 
