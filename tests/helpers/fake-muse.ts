@@ -1,7 +1,12 @@
 // A scripted Muse Session Protocol host behind the SDK's own Connection. Requests from the client
 // are answered by per-method handlers; notifications are pushed as the real host frames them.
 import { Connection, type DuplexTransport } from '@muse-code/sdk';
-import type { MuseConnect, MuseInitializeResult, MuseLaunch } from '../../src';
+import {
+  MUSE_SDK_VERSION,
+  type MuseConnect,
+  type MuseInitializeResult,
+  type MuseLaunch,
+} from '../../src';
 
 export type Params = Record<string, unknown>;
 export interface Frame {
@@ -22,12 +27,12 @@ export class FakeMspError {
 }
 export type Handler = (params: Params) => unknown | Promise<unknown>;
 
-export const SESSION_ID = '01a203b2-10d9-7101-a693-4b9dc8039ba6';
-export const TURN_ID = '01a203b2-1456-7000-9066-af8f692e3c5d';
+export const SESSION_ID = '01a2877a-8a7c-72a3-b090-f9ce645fd691';
+export const TURN_ID = '01a2877a-9145-7000-8951-7eb3ce6c22a0';
 
 export const INITIALIZE: MuseInitializeResult = {
-  serverInfo: { name: 'muse', version: '1.4.25' },
-  userAgent: 'muse-build/1.4.25 (serve; macos-aarch64)',
+  serverInfo: { name: 'muse', version: MUSE_SDK_VERSION },
+  userAgent: `muse-build/${MUSE_SDK_VERSION} (serve; macos-aarch64)`,
   museHome: '/home/user/.local/share/muse',
   platformFamily: 'unix',
   platformOs: 'macos',

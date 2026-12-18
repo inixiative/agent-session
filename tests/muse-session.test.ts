@@ -38,7 +38,7 @@ const open = (fake: FakeMuse, config: MuseSessionConfig = {}) => {
 const kinds = (events: readonly SessionEvent[]) => events.map((e) => e.kind);
 
 // ---------------------------------------------------------------------------
-// The live recording (muse 1.4.25, 2026-11-22, `bun scripts/record-muse.ts`): a
+// The live recording (muse 1.5.0, 2026-12-17, `bun scripts/record-muse.ts`): a
 // supervised turn that ran `echo probe-ok` (one shell stage), then
 // `curl -sI https://example.com | head -1` (two stages and a network approval). Replayed frame by frame; an approval frame
 // waits for this client's decision, as the host did.
@@ -223,7 +223,7 @@ describe('MuseSession on the recorded supervised turn', () => {
       approval: { kind: 'network', host: 'example.com', port: 443, protocol: 'https' },
     });
     expect(gated.every((g) => g.admissionId === done.admissionId)).toBe(true);
-    expect(gated[0]!.callId).toBe('call_01a203b2218074a6b80f12f7e72260e6');
+    expect(gated[0]!.callId).toBe('call_01a2877aa5b47632aa29f1c47930d2c4');
     const decisions = fake.requests.filter((r) => r.method === 'approval/decide');
     expect(decisions.map((d) => d.params!.choiceId)).toEqual([
       'allow_once',
@@ -249,9 +249,12 @@ describe('MuseSession on the recorded supervised turn', () => {
       'usage',
       'tool_use',
       'tool_result',
+      'text_delta',
+      'text',
       'usage',
       'tool_use',
       'tool_result',
+      'text_delta',
       'text_delta',
       'text_delta',
       'text',
@@ -261,7 +264,7 @@ describe('MuseSession on the recorded supervised turn', () => {
     const use = done.events.find((e) => e.kind === 'tool_use')!;
     expect(use).toMatchObject({
       toolName: 'bash',
-      callId: 'call_01a203b2218074a6b80f12f7e72260e6',
+      callId: 'call_01a2877aa5b47632aa29f1c47930d2c4',
       toolInput: { command: 'echo probe-ok' },
     });
     const uses = done.events.filter((e) => e.kind === 'tool_use');
@@ -276,18 +279,18 @@ describe('MuseSession on the recorded supervised turn', () => {
     expect(done.events.filter((e) => e.unattributedReason === 'unrecognized-event')).toEqual([]);
     // Input excludes cache reads; the turn total is the sum of the three requests.
     expect(done.events.filter((e) => e.kind === 'usage').map((e) => e.tokens)).toEqual([
-      expect.objectContaining({ input: 35868, output: 122, cacheRead: 0, thinking: 33 }),
-      expect.objectContaining({ input: 36078, output: 131, cacheRead: 0, thinking: 51 }),
-      expect.objectContaining({ input: 605, output: 27, cacheRead: 35700, thinking: 6 }),
+      expect.objectContaining({ input: 37424, output: 307, cacheRead: 0, thinking: 220 }),
+      expect.objectContaining({ input: 1095, output: 102, cacheRead: 36724, thinking: 3 }),
+      expect.objectContaining({ input: 269, output: 26, cacheRead: 37748, thinking: 5 }),
     ]);
     expect(done.tokens).toEqual({
-      input: 72551,
-      output: 280,
-      cacheRead: 35700,
+      input: 38788,
+      output: 435,
+      cacheRead: 74472,
       cacheWrite: 0,
-      thinking: 90,
+      thinking: 228,
     });
-    expect(session.totalTokens).toEqual({ input: 72551, output: 280 });
+    expect(session.totalTokens).toEqual({ input: 38788, output: 435 });
     expect(session.turns).toBe(1);
 
     // usage/changed: account limits, never part of the admission.
@@ -297,8 +300,8 @@ describe('MuseSession on the recorded supervised turn', () => {
     expect(limit.limits).toMatchObject({
       runtime: 'muse',
       windows: [
-        { id: 'window', usedPercent: 12, windowMinutes: 300 },
-        { id: 'weekly', usedPercent: 34, windowMinutes: 10_080 },
+        { id: 'window', usedPercent: 3, windowMinutes: 300 },
+        { id: 'weekly', usedPercent: 1, windowMinutes: 10_080 },
       ],
     });
     expect(limit.limits?.plan).toBeUndefined();
@@ -341,7 +344,7 @@ describe('MuseSession on the recorded supervised turn', () => {
     expect(await session.readLimits()).toMatchObject({
       runtime: 'muse',
       source: 'poll',
-      windows: [{ id: 'window', usedPercent: 12, resetsAt: 1795374761000 }, { id: 'weekly' }],
+      windows: [{ id: 'window', usedPercent: 3, resetsAt: 1797587287000 }, { id: 'weekly' }],
     });
     fake.handlers['usage/read'] = () => ({});
     expect(await session.readLimits()).toBeUndefined();
