@@ -19,7 +19,6 @@ import {
   isMissingModelError,
   isMissingSessionError,
   isStartupSignInError,
-  nonNegInt,
   object,
   parseCapabilities,
   parseConfigOptions,
@@ -50,6 +49,7 @@ import {
 } from './harness-session';
 import { JsonRpcConnection, JsonRpcError } from './json-rpc';
 import { retainEvidence } from './retained-evidence';
+import { tokenCount } from './token-count';
 import { mcpToolParts, ToolGates } from './tool-gate';
 import { TRANSPORTS } from './transport';
 import { TurnState } from './turn-state';
@@ -1386,7 +1386,7 @@ export class AcpSession implements HarnessSession {
           this._turnUsage = tokens;
           return [{ kind: 'usage', timestamp: now, tokens, raw: update }];
         }
-        const used = nonNegInt(update.used);
+        const used = tokenCount(update.used);
         if (used !== undefined)
           return [
             {

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { PipedSubprocess } from './claude-code-session';
+import { codexTokenCounts } from './codex-usage';
 import { codexLimitSnapshot, type LimitSnapshot, mergeLimits } from './limits';
 import { retainEvidence } from './retained-evidence';
 import { ToolGates } from './tool-gate';
@@ -1545,30 +1546,9 @@ export class CodexAppServerSession implements HarnessSession {
       ];
     }
     if (method === 'thread/tokenUsage/updated') {
-      const last = object(object(params?.tokenUsage)?.last);
-      if (
-        typeof last?.inputTokens !== 'number' ||
-        typeof last?.outputTokens !== 'number' ||
-        !Number.isSafeInteger(last.inputTokens) ||
-        !Number.isSafeInteger(last.outputTokens) ||
-        last.inputTokens < 0 ||
-        last.outputTokens < 0
-      )
-        return unowned('unrecognized-event');
-      // `last` is a snapshot, not an additive delta. Total accounting happens once
-      // when the original native turn and RPC settle; absent usage stays absent.
-      // Codex inputTokens includes cachedInputTokens; normalize to uncached input + clamped cacheRead.
-      const nonNegInt = (v: unknown) =>
-        typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
-      const rawCached = nonNegInt(last.cachedInputTokens);
-      const cacheRead = rawCached !== undefined ? Math.min(rawCached, last.inputTokens) : undefined;
-      const thinking = nonNegInt(last.reasoningOutputTokens);
-      a.tokens = {
-        input: last.inputTokens - (cacheRead ?? 0),
-        output: last.outputTokens,
-        ...(cacheRead !== undefined ? { cacheRead } : {}),
-        ...(thinking !== undefined ? { thinking } : {}),
-      };
+      const tokens = codexTokenCounts(object(object(params?.tokenUsage)?.last));
+      if (!tokens) return unowned('unrecognized-event');
+      a.tokens = tokens;
       return status();
     }
     if (method === 'item/agentMessage/delta' || method === 'item/commandExecution/outputDelta') {

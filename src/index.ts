@@ -79,7 +79,6 @@ export {
   type CodexPrimedConfig,
   CodexPrimedSessions,
   codexDecisionLaunchArgs,
-  codexTokens,
 } from './codex-primed';
 // Codex CLI adapter: one persistent `codex app-server` JSON-RPC session.
 export {
@@ -92,6 +91,7 @@ export {
   codexPermissions,
   type HostPermissionMode,
 } from './codex-session';
+export { codexTokens } from './codex-usage';
 export { type GeminiPrimedConfig, GeminiPrimedSessions } from './gemini-primed';
 // The provider-agnostic interface + event taxonomy.
 export * from './harness-session';

@@ -11,6 +11,16 @@ describe('parseClaudeUsage', () => {
     expect(zero).toMatchObject({ input: 0, output: 0, cacheRead: 0, cacheWrite: 12 });
   });
 
+  test('keeps malformed provider counts out of totals without dropping raw usage', () => {
+    const usage = {
+      input_tokens: 1.5,
+      output_tokens: 2,
+      cache_read_input_tokens: Number.MAX_SAFE_INTEGER + 1,
+      cache_creation_input_tokens: -1,
+    };
+    expect(parseClaudeUsage(usage)).toEqual({ input: 0, output: 2, providerUsage: usage });
+  });
+
   test('retains unrecognized tags without treating them as counters', () => {
     const usage = {
       input_tokens: 1,
