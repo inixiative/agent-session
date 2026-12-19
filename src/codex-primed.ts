@@ -31,7 +31,8 @@
 // ---------------------------------------------------------------------------
 
 import type { PipedSubprocess } from './codex-session';
-import { NativeModelMissingError, type SessionTokens } from './harness-session';
+import { codexTokens } from './codex-usage';
+import { NativeModelMissingError } from './harness-session';
 import { JsonRpcConnection, JsonRpcError } from './json-rpc';
 import { codexLimitSnapshot, fullWindowsResetAt, type LimitSnapshot, mergeLimits } from './limits';
 import {
@@ -45,6 +46,7 @@ import {
   primeHash,
   Slots,
 } from './primed';
+import { tokenCount } from './token-count';
 
 /** Codex features a decision never needs; same surface Foundry disables for `codex exec` decisions. */
 export const CODEX_DECISION_DISABLED_FEATURES: readonly string[] = [
@@ -236,24 +238,6 @@ const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
-const count = (value: unknown) =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-
-/** Codex `tokenUsage.last` → SessionTokens. Codex input includes cached input; ours excludes it. */
-export function codexTokens(last: Record<string, unknown> | undefined): SessionTokens | undefined {
-  const input = count(last?.inputTokens),
-    output = count(last?.outputTokens);
-  if (input === undefined || output === undefined) return undefined;
-  const cached = count(last?.cachedInputTokens),
-    reasoning = count(last?.reasoningOutputTokens);
-  return {
-    input: input - Math.min(cached ?? 0, input),
-    output,
-    ...(cached !== undefined ? { cacheRead: cached } : {}),
-    ...(reasoning !== undefined ? { thinking: reasoning } : {}),
-    providerUsage: { ...last },
-  };
-}
 
 function failureReason(
   error: Record<string, unknown> | undefined,
@@ -1553,15 +1537,14 @@ export class CodexPrimedSessions implements PrimedSessions {
         );
       }
       const tokens = codexTokens(branch.usage);
+      const totalInput = tokenCount(branch.usage?.inputTokens);
       this._emit({
         type: 'decision',
         key: spec.key,
         prime,
         ms: Date.now() - started,
         ...(tokens?.cacheRead !== undefined ? { cacheRead: tokens.cacheRead } : {}),
-        ...(count(branch.usage?.inputTokens) !== undefined
-          ? { input: count(branch.usage?.inputTokens) }
-          : {}),
+        ...(totalInput !== undefined ? { input: totalInput } : {}),
       });
       if (session) {
         session.servedWarm = true;

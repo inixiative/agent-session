@@ -7,6 +7,7 @@
 import type { PipedSubprocess } from './codex-session';
 import type { SessionTokens } from './harness-session';
 import { type JsonRpcConnection, JsonRpcError } from './json-rpc';
+import { tokenCount } from './token-count';
 
 export const ACP_PROTOCOL_VERSION = 1;
 export const CLIENT_INFO = { name: 'agent-session', title: 'agent-session', version: '1' } as const;
@@ -117,9 +118,6 @@ export const object = (value: unknown): Record<string, unknown> | undefined =>
 
 export const str = (value: unknown): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value : undefined;
-
-export const nonNegInt = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
 export function buildStrippedEnv(
   override: Record<string, string | undefined> | undefined,
@@ -388,13 +386,13 @@ export function extractToolOutput(update: Record<string, unknown>): string | und
 export function acpTokens(value: unknown): SessionTokens | undefined {
   const usage = object(value);
   if (!usage) return undefined;
-  const inputTokens = nonNegInt(usage.inputTokens);
-  const outputTokens = nonNegInt(usage.outputTokens);
+  const inputTokens = tokenCount(usage.inputTokens);
+  const outputTokens = tokenCount(usage.outputTokens);
   if (inputTokens === undefined || outputTokens === undefined) return undefined;
-  const cacheRead = nonNegInt(usage.cachedReadTokens) ?? nonNegInt(usage.cacheReadTokens);
-  const cacheWrite = nonNegInt(usage.cachedWriteTokens) ?? nonNegInt(usage.cacheWriteTokens);
-  const thinking = nonNegInt(usage.thoughtTokens) ?? nonNegInt(usage.thinkingTokens);
-  const totalTokens = nonNegInt(usage.totalTokens);
+  const cacheRead = tokenCount(usage.cachedReadTokens) ?? tokenCount(usage.cacheReadTokens);
+  const cacheWrite = tokenCount(usage.cachedWriteTokens) ?? tokenCount(usage.cacheWriteTokens);
+  const thinking = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.thinkingTokens);
+  const totalTokens = tokenCount(usage.totalTokens);
 
   // If cached counts are included inside inputTokens (e.g. totalTokens == inputTokens + outputTokens [+ thinking]),
   // subtract them so `input` excludes cached reads/writes per SessionTokens contract.
