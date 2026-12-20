@@ -32,7 +32,8 @@ type PromptBehavior =
 
 interface AcpDoubleOptions {
   slowInitMs?: number;
-  systemPromptAppend?: boolean;
+  slowSessionNewMs?: number;
+  hangSessionNew?: boolean | ((callIndex: number) => boolean);
   closeCapability?: boolean;
   omitConfigOptionsOnNew?: boolean;
   omitEffortOption?: boolean;
@@ -52,14 +53,19 @@ function acpServer(opts: AcpDoubleOptions = {}) {
   const processes: ReturnType<typeof fakeProcess>[] = [];
   const argvs: string[][] = [];
   const envs: Record<string, string | undefined>[] = [];
-  const createdSessions: Array<{ sessionId: string; append?: string }> = [];
+  const createdSessions: Array<{ sessionId: string; meta?: unknown; agentFileContent?: string }> =
+    [];
   const closedSessions: string[] = [];
   const cancelledSessions: string[] = [];
   const permissionReplies: unknown[] = [];
+  let sessionNewAttempts = 0;
   let sessionSeq = 0;
   let promptSeq = 0;
 
-  const spawn = (argv: readonly string[], options: { env: Record<string, string | undefined> }) => {
+  const spawn = (
+    argv: readonly string[],
+    options: { cwd?: string; env: Record<string, string | undefined> },
+  ) => {
     argvs.push([...argv]);
     envs.push(options.env);
     const currentModels = new Map<string, string>();
@@ -122,11 +128,6 @@ function acpServer(opts: AcpDoubleOptions = {}) {
                   ...(opts.closeCapability === false ? {} : { close: {} }),
                   fork: {},
                 },
-                _meta: {
-                  antigravity: {
-                    systemPrompt: { append: opts.systemPromptAppend ?? true },
-                  },
-                },
               },
               agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
             });
@@ -136,19 +137,43 @@ function acpServer(opts: AcpDoubleOptions = {}) {
           return;
         }
         case 'session/new': {
-          const sid = `sess-${++sessionSeq}`;
-          const meta = p._meta as
-            | { antigravity?: { systemPrompt?: { append?: string } } }
-            | undefined;
-          createdSessions.push({ sessionId: sid, append: meta?.antigravity?.systemPrompt?.append });
-          const model = opts.initialModel ?? 'gemini-4-neon';
-          const effort = opts.initialEffort ?? 'high';
-          currentModels.set(sid, model);
-          currentEfforts.set(sid, effort);
-          if (opts.omitConfigOptionsOnNew) {
-            return reply({ sessionId: sid, models: { currentModelId: model } });
-          }
-          return reply({ sessionId: sid, configOptions: buildConfigOptions(sid) });
+          const attempt = ++sessionNewAttempts;
+          const shouldHang =
+            typeof opts.hangSessionNew === 'function'
+              ? opts.hangSessionNew(attempt)
+              : Boolean(opts.hangSessionNew);
+          if (shouldHang) return;
+          const finishNew = () => {
+            const sid = `sess-${++sessionSeq}`;
+            const sessionCwd = typeof p.cwd === 'string' ? p.cwd : options.cwd;
+            let agentFileContent: string | undefined;
+            if (sessionCwd) {
+              try {
+                agentFileContent = readFileSync(
+                  join(sessionCwd, '.agents', 'agents', 'text-only.md'),
+                  'utf8',
+                );
+              } catch {
+                /* ignore missing */
+              }
+            }
+            createdSessions.push({
+              sessionId: sid,
+              meta: p._meta,
+              agentFileContent,
+            });
+            const model = opts.initialModel ?? 'gemini-4-neon';
+            const effort = opts.initialEffort ?? 'high';
+            currentModels.set(sid, model);
+            currentEfforts.set(sid, effort);
+            if (opts.omitConfigOptionsOnNew) {
+              return reply({ sessionId: sid, models: { currentModelId: model } });
+            }
+            return reply({ sessionId: sid, configOptions: buildConfigOptions(sid) });
+          };
+          if (opts.slowSessionNewMs) setTimeout(finishNew, opts.slowSessionNewMs);
+          else finishNew();
+          return;
         }
         case 'session/set_model': {
           if (opts.setModelError) return fail(opts.setModelError.code, opts.setModelError.message);
@@ -371,12 +396,152 @@ describe('GeminiPrimedSessions', () => {
     expect(r1.threadId).not.toBe(r2.threadId);
     expect(srv.processes).toHaveLength(1);
     expect(srv.createdSessions).toHaveLength(2);
-    expect(srv.createdSessions[0]?.append).toContain('Cron rules.');
+    // Standing context is placed in text-only.md (BEFORE Conversation ID for implicit prefix caching),
+    // NOT in _meta.antigravity.systemPrompt.append (which sits AFTER Conversation ID).
+    expect(srv.createdSessions[0]?.meta).toBeUndefined();
+    expect(srv.createdSessions[0]?.agentFileContent).toContain('Custom text-only base.');
+    expect(srv.createdSessions[0]?.agentFileContent).toContain('Classify region.');
+    expect(srv.createdSessions[0]?.agentFileContent).toContain('Cron rules.');
 
     await tick(10);
     expect(srv.closedSessions).toHaveLength(2);
     expect(events.some((e) => e.type === 'process-started')).toBe(true);
     expect(events.some((e) => e.type === 'decision')).toBe(true);
+  });
+
+  test('serializes write -> session/new across concurrent regions, preserves frontmatter with --- in context, and handles session/new timeouts, aborts & close', async () => {
+    // 1. Concurrent distinct regions with delayed session/new never cross-contaminate text-only.md
+    const slowSrv = acpServer({ slowSessionNewMs: 25 });
+    const slowSessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      spawn: slowSrv.spawn,
+    });
+    cleanup.push(() => slowSessions.close());
+
+    const [ra, rb] = await Promise.all([
+      slowSessions.decide(
+        {
+          key: 'reg-a',
+          instructions: 'Region A instructions.',
+          context: '---\nBody with horizontal rule\n---',
+        },
+        { input: 'qa' },
+      ),
+      slowSessions.decide(
+        { key: 'reg-b', instructions: 'Region B instructions.' },
+        { input: 'qb' },
+      ),
+    ]);
+    expect(ra.content).toBe('reply:qa');
+    expect(rb.content).toBe('reply:qb');
+    const sessA = slowSrv.createdSessions.find((s) => s.sessionId === ra.threadId);
+    const sessB = slowSrv.createdSessions.find((s) => s.sessionId === rb.threadId);
+    expect(sessA?.agentFileContent?.startsWith('---\nname: text-only\n')).toBe(true);
+    expect(sessA?.agentFileContent).toContain('tools: []');
+    expect(sessA?.agentFileContent).toContain('commandExecutionPolicy: "off"');
+    expect(sessA?.agentFileContent).toContain('Region A instructions.');
+    expect(sessA?.agentFileContent).toContain('Body with horizontal rule');
+    expect(sessA?.agentFileContent).not.toContain('Region B instructions.');
+    expect(sessB?.agentFileContent).toContain('Region B instructions.');
+    expect(sessB?.agentFileContent).not.toContain('Region A instructions.');
+
+    // 2. Timeout waiting on _sessionCreateSlots reports 'timeout' (not 'busy') and late session/new closes cleanly
+    const lateSrv = acpServer({ slowSessionNewMs: 60 });
+    const lateSessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      cancelAckMs: 150,
+      spawn: lateSrv.spawn,
+    });
+    cleanup.push(() => lateSessions.close());
+    await lateSessions.start();
+
+    const firstSlow = lateSessions
+      .decide({ key: 'slow-1', instructions: 'Slow 1' }, { input: 'm1', timeoutMs: 25 })
+      .catch((e) => e);
+    const queuedWaiter = lateSessions
+      .decide({ key: 'slow-2', instructions: 'Slow 2' }, { input: 'm2', timeoutMs: 25 })
+      .catch((e) => e);
+    const [firstErr, queuedErr] = await Promise.all([firstSlow, queuedWaiter]);
+    expect(firstErr).toMatchObject({
+      reason: 'timeout',
+      dispatch: 'not-dispatched',
+      settled: true,
+    });
+    expect(queuedErr).toMatchObject({
+      reason: 'timeout',
+      dispatch: 'not-dispatched',
+      settled: true,
+    });
+    // Wait for late session/new to settle and auto-close, keeping the process alive
+    await tick(80);
+    expect(lateSrv.closedSessions).toHaveLength(1);
+    expect(lateSessions.snapshot().processAlive).toBe(true);
+    const afterLate = await lateSessions.decide(
+      { key: 'slow-3', instructions: 'After late' },
+      { input: 'ok', timeoutMs: 200 },
+    );
+    expect(afterLate.content).toBe('reply:ok');
+
+    // 3. Hanging session/new aborted by caller recycles after cancelAckMs, releases _sessionCreateSlots, and recovers
+    const hangEvents: PrimedEvent[] = [];
+    const hangSrv = acpServer({ hangSessionNew: (attempt) => attempt === 1 });
+    const hangSessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      cancelAckMs: 40,
+      spawn: hangSrv.spawn,
+      onEvent: (e) => hangEvents.push(e),
+    });
+    cleanup.push(() => hangSessions.close());
+    await hangSessions.start();
+    const ac = new AbortController();
+    const abortedNew = hangSessions.decide(
+      { key: 'hang', instructions: 'Hang' },
+      { input: 'x', signal: ac.signal },
+    );
+    await tick(10);
+    ac.abort();
+    await expect(abortedNew).rejects.toMatchObject({
+      reason: 'aborted',
+      dispatch: 'not-dispatched',
+      settled: true,
+    });
+    await tick(70);
+    expect(
+      hangEvents.some(
+        (e) => e.type === 'process-recycled' && e.reason === 'unacknowledged-session-new',
+      ),
+    ).toBe(true);
+    const recoveredAfterHang = await hangSessions.decide(
+      { key: 'hang-recovered', instructions: 'Recovered' },
+      { input: 'ok', timeoutMs: 200 },
+    );
+    expect(recoveredAfterHang.content).toBe('reply:ok');
+    expect(hangSessions.snapshot().generation).toBe(2);
+
+    // 4. close() drains waiters queued behind _sessionCreateSlots
+    const drainSrv = acpServer({ slowSessionNewMs: 60 });
+    const drainSessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      maxConcurrent: 2,
+      spawn: drainSrv.spawn,
+    });
+    await drainSessions.start();
+    const inCreate = drainSessions
+      .decide({ key: 'd1', instructions: 'D1' }, { input: 'x' })
+      .catch((e) => e);
+    const waitingCreate = drainSessions.decide({ key: 'd2', instructions: 'D2' }, { input: 'y' });
+    await tick(10);
+    const closePromise = drainSessions.close();
+    await expect(waitingCreate).rejects.toMatchObject({
+      reason: 'closed',
+      dispatch: 'not-dispatched',
+    });
+    await inCreate;
+    await closePromise;
   });
 
   test('refuses cwd inside a git checkout (including symlinks) and refuses symlinked agent file', async () => {
@@ -408,6 +573,21 @@ describe('GeminiPrimedSessions', () => {
     cleanup.push(() => sessions.close());
     await expect(sessions.start()).rejects.toThrow(/symlink/);
     expect(readFileSync(target, 'utf8')).toBe('keep');
+
+    // Dangling symlink must also be refused (existsSync returns false, lstatSync catches it)
+    const danglingDir = makeTempDir();
+    mkdirSync(join(danglingDir, '.agents', 'agents'), { recursive: true });
+    symlinkSync(
+      join(danglingDir, 'does-not-exist.txt'),
+      join(danglingDir, '.agents', 'agents', 'text-only.md'),
+    );
+    const danglingSessions = new GeminiPrimedSessions({
+      cwd: danglingDir,
+      model: 'gemini-4-hydrogen',
+      spawn: acpServer().spawn,
+    });
+    cleanup.push(() => danglingSessions.close());
+    await expect(danglingSessions.start()).rejects.toThrow(/symlink/);
   });
 
   test('close() during startup kills the spawned process and never leaks processAlive', async () => {
@@ -428,18 +608,7 @@ describe('GeminiPrimedSessions', () => {
     expect(sessions.snapshot().closed).toBe(true);
   });
 
-  test('fails closed on missing systemPrompt.append, unverified model/set_model, and missing effort option', async () => {
-    const noAppend = new GeminiPrimedSessions({
-      cwd: makeTempDir(),
-      model: 'gemini-4-hydrogen',
-      spawn: acpServer({ systemPromptAppend: false }).spawn,
-    });
-    cleanup.push(() => noAppend.close());
-    await expect(noAppend.start()).rejects.toMatchObject({
-      reason: 'prime-failed',
-      dispatch: 'not-dispatched',
-    });
-
+  test('fails closed on unverified model/set_model and missing effort option', async () => {
     const unverifiedSet = new GeminiPrimedSessions({
       cwd: makeTempDir(),
       model: 'gemini-4-hydrogen',

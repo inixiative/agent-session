@@ -262,7 +262,13 @@ export class Slots {
     fail(error: Error): void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
-  constructor(private readonly _limit: number) {
+  constructor(
+    private readonly _limit: number,
+    private readonly _options?: {
+      readonly timeoutReason?: DecisionFailure;
+      readonly timeoutMessage?: string;
+    },
+  ) {
     if (!Number.isSafeInteger(_limit) || _limit < 1)
       throw Error('Concurrency limit must be a positive integer');
   }
@@ -320,8 +326,8 @@ export class Slots {
           () =>
             leave(
               new DecisionError(
-                'Decision expired waiting for a session slot',
-                'busy',
+                this._options?.timeoutMessage ?? 'Decision expired waiting for a session slot',
+                this._options?.timeoutReason ?? 'busy',
                 'not-dispatched',
                 true,
               ),
@@ -356,6 +362,80 @@ export class Slots {
       waiter.fail(error);
     }
   }
+}
+
+export interface PreDispatchOptions {
+  readonly signal?: AbortSignal;
+  readonly timeoutMessage: string;
+  readonly admissionId?: string;
+  readonly isClosed?: () => boolean;
+  readonly onAbandoned?: () => void;
+}
+
+/** Wait for `task` until `deadline` or `signal`; neither cancels `task`. Fires `onAbandoned` only on expiry or abort. */
+export function awaitPreDispatch<T>(
+  task: Promise<T>,
+  deadline: number,
+  options: PreDispatchOptions,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const abandon = (error: DecisionError) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      options.onAbandoned?.();
+      reject(error);
+    };
+    const onAbort = () => {
+      const closed = options.isClosed?.() ?? false;
+      abandon(
+        new DecisionError(
+          closed ? 'Primed sessions closed' : 'Decision aborted before dispatch',
+          closed ? 'closed' : 'aborted',
+          'not-dispatched',
+          true,
+          options.admissionId,
+        ),
+      );
+    };
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    timer = setTimeout(
+      () =>
+        abandon(
+          new DecisionError(
+            options.timeoutMessage,
+            'timeout',
+            'not-dispatched',
+            true,
+            options.admissionId,
+          ),
+        ),
+      Math.max(0, deadline - Date.now()),
+    );
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    task.then(
+      (value) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /** Per-key serialization: a key's tasks run one at a time, in order. */

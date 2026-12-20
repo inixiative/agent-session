@@ -33,6 +33,7 @@ import {
 import { nativeModelMissing, type SessionResult, SessionTurnError } from './harness-session';
 import { fullWindowsResetAt, type LimitSnapshot, mergeLimits } from './limits';
 import {
+  awaitPreDispatch,
   composeStandingContext,
   DecisionError,
   type DecisionRequest,
@@ -353,52 +354,6 @@ export class ClaudePrimedSessions implements PrimedSessions {
     if (session.stale && !session.inUse) this._retire(session, session.stale);
   }
 
-  /** Wait for `task` until the deadline or the signal; neither cancels it. Nothing is dispatched on expiry. */
-  private _bounded<T>(task: Promise<T>, deadline: number, signal?: AbortSignal): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      const fail = (error: DecisionError) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', onAbort);
-        reject(error);
-      };
-      const onAbort = () =>
-        fail(
-          new DecisionError(
-            this._closed ? 'Primed sessions closed' : 'Decision aborted before dispatch',
-            this._closed ? 'closed' : 'aborted',
-            'not-dispatched',
-            true,
-          ),
-        );
-      const timer = setTimeout(
-        () =>
-          fail(
-            new DecisionError(
-              'Decision deadline passed waiting for its primed session',
-              'timeout',
-              'not-dispatched',
-              true,
-            ),
-          ),
-        Math.max(0, deadline - Date.now()),
-      );
-      if (signal?.aborted) return onAbort();
-      signal?.addEventListener('abort', onAbort, { once: true });
-      task.then(
-        (value) => {
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          resolve(value);
-        },
-        (error) => {
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          reject(error);
-        },
-      );
-    });
-  }
-
   private async _evictIdle(): Promise<void> {
     const cutoff = Date.now() - this._config.idleMs;
     for (const session of [...this._sessions.values()])
@@ -458,22 +413,29 @@ export class ClaudePrimedSessions implements PrimedSessions {
       return found;
     });
     lookup.catch(() => undefined);
-    const session = await this._bounded(lookup, deadline, signal).catch((error: unknown) => {
-      abandoned = true;
-      // Granted between the deadline firing and this handler: hand the reference back.
-      void lookup.then(
-        (found) => {
-          if (taken) this._release(found);
-        },
-        () => undefined,
-      );
-      throw error;
-    });
+    const waitOptions = {
+      signal,
+      timeoutMessage: 'Decision deadline passed waiting for its primed session',
+      isClosed: () => this._closed,
+    };
+    const session = await awaitPreDispatch(lookup, deadline, waitOptions).catch(
+      (error: unknown) => {
+        abandoned = true;
+        // Granted between the deadline firing and this handler: hand the reference back.
+        void lookup.then(
+          (found) => {
+            if (taken) this._release(found);
+          },
+          () => undefined,
+        );
+        throw error;
+      },
+    );
     let branch: Owned | undefined;
     let admissionId: string | undefined;
     const t1 = performance.now();
     try {
-      await this._bounded(session.cleanup ?? Promise.resolve(), deadline, signal);
+      await awaitPreDispatch(session.cleanup ?? Promise.resolve(), deadline, waitOptions);
       if (this._closed || signal?.aborted) throw closed();
       if (Date.now() >= deadline)
         throw new DecisionError(

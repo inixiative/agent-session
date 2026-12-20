@@ -10,11 +10,19 @@
 // declarations via a private `text-only` agent (`tools: []`) and
 // `--include-default-customizations=false`.
 //
+// Caching (R-2026-12-20-02):
+// - On `agy acp`, `--agent` body sits BEFORE `<user_information>` / `Conversation ID`
+//   whereas `_meta.antigravity.systemPrompt.append` sits AFTER it (busting implicit
+//   prefix caching on every fresh `session/new`).
+// - `agy acp` reloads and snapshots `.agents/agents/text-only.md` on every `session/new`,
+//   so serializing only `writeTextOnlyAgent -> session/new` behind a 1-slot lock keeps
+//   concurrent `session/prompt` turns isolated while placing static standing context
+//   ahead of `Conversation ID` for zero-history prefix cache hits (`>= 20,480` tok blocks).
+//
 // Security:
 // - Refuses any `cwd` inside a git checkout (following symlinks via `realpathSync`).
-// - Writes `.agents/agents/text-only.md` with O_NOFOLLOW (refuses symlinks).
-// - Requires `_meta.antigravity.systemPrompt.append` on initialize; never falls
-//   back to prepending instructions into untrusted user input.
+// - Writes `.agents/agents/text-only.md` atomically via same-dir temp + rename (refuses symlinks).
+// - Never prepends standing context into untrusted user input (`session/prompt`).
 // - Verifies the applied model and effort from the runtime's config reply.
 // - Always replies `cancelled` to inbound `session/request_permission`.
 // - Clarifying questions (`interaction_*`) cancel and settle only that decision;
@@ -27,11 +35,14 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fchmodSync,
   constants as fsConstants,
   lstatSync,
   mkdirSync,
   openSync,
   realpathSync,
+  renameSync,
+  unlinkSync,
   writeSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -62,6 +73,7 @@ import { NativeModelMissingError, type SessionTokens } from './harness-session';
 import { JsonRpcClosedError, JsonRpcConnection, JsonRpcTimeoutError } from './json-rpc';
 import type { LimitSnapshot } from './limits';
 import {
+  awaitPreDispatch,
   composeStandingContext,
   DecisionError,
   type DecisionRequest,
@@ -109,7 +121,7 @@ export interface GeminiPrimedConfig {
   timeoutMs?: number;
   /** Startup / initialize RPC timeout. Default 30 s. */
   startupTimeoutMs?: number;
-  /** Time to wait for `session/cancel` acknowledgement before recycling the process. Default 2 s. */
+  /** Time to wait for `session/cancel` acknowledgement or an abandoned `session/new` to settle before recycling the process. Default 2 s. */
   cancelAckMs?: number;
   onEvent?: (event: PrimedEvent) => void;
 }
@@ -165,8 +177,14 @@ function assertOutsideGitCheckout(directory: string): void {
 }
 
 function assertNotSymlink(path: string): void {
-  if (!existsSync(path)) return;
-  if (lstatSync(path).isSymbolicLink()) {
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (stat.isSymbolicLink()) {
     throw Error(`Refusing to write through symlink: ${path}`);
   }
 }
@@ -179,7 +197,7 @@ function safeNotify(rpc: JsonRpcConnection, method: string, params: unknown): vo
   }
 }
 
-function writeTextOnlyAgent(cwd: string, baseInstructions: string): void {
+function writeTextOnlyAgent(cwd: string, body: string): void {
   const agentsRoot = join(cwd, '.agents');
   const dir = join(agentsRoot, 'agents');
   assertNotSymlink(agentsRoot);
@@ -189,33 +207,53 @@ function writeTextOnlyAgent(cwd: string, baseInstructions: string): void {
   chmodSync(dir, 0o700);
   const filePath = join(dir, `${TEXT_ONLY_AGENT_NAME}.md`);
   assertNotSymlink(filePath);
-  const body = [
-    '---',
-    `name: ${TEXT_ONLY_AGENT_NAME}`,
-    'description: Text-only decision agent',
-    'mainAgent: true',
-    'subagent: false',
-    'tools: []',
-    'skills: []',
-    'plugins: []',
-    'mcpServers: []',
-    'commandExecutionPolicy: "off"',
-    '---',
-    baseInstructions.trim(),
-    '',
-  ].join('\n');
+  const content = Buffer.from(
+    [
+      '---',
+      `name: ${TEXT_ONLY_AGENT_NAME}`,
+      'description: Text-only decision agent',
+      'mainAgent: true',
+      'subagent: false',
+      'tools: []',
+      'skills: []',
+      'plugins: []',
+      'mcpServers: []',
+      'commandExecutionPolicy: "off"',
+      '---',
+      body.trim(),
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const tmpPath = join(dir, `.${TEXT_ONLY_AGENT_NAME}.${randomUUID()}.tmp`);
   const flags =
-    fsConstants.O_WRONLY |
-    fsConstants.O_CREAT |
-    fsConstants.O_TRUNC |
-    (fsConstants.O_NOFOLLOW ?? 0);
-  const fd = openSync(filePath, flags, 0o600);
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd: number | undefined;
   try {
-    writeSync(fd, body, undefined, 'utf8');
-  } finally {
+    fd = openSync(tmpPath, flags, 0o600);
+    fchmodSync(fd, 0o600);
+    let offset = 0;
+    while (offset < content.length) {
+      offset += writeSync(fd, content, offset, content.length - offset);
+    }
     closeSync(fd);
+    fd = undefined;
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore close error */
+      }
+    }
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      /* ignore cleanup error */
+    }
+    throw error;
   }
-  chmodSync(filePath, 0o600);
 }
 
 export class GeminiPrimedSessions implements PrimedSessions {
@@ -234,6 +272,10 @@ export class GeminiPrimedSessions implements PrimedSessions {
       >
     >;
   private readonly _slots: Slots;
+  private readonly _sessionCreateSlots = new Slots(1, {
+    timeoutReason: 'timeout',
+    timeoutMessage: 'Decision timed out before session creation',
+  });
   private readonly _keys = new Map<string, RetainedKey>();
   private _live?: LiveProcess;
   private _starting?: Promise<LiveProcess>;
@@ -251,7 +293,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
     this._config = {
       ...config,
       billing: config.billing ?? 'subscription',
-      baseInstructions: config.baseInstructions ?? DEFAULT_BASE,
+      baseInstructions: (config.baseInstructions ?? DEFAULT_BASE).trim(),
       maxConcurrent: config.maxConcurrent ?? 16,
       maxSessions: config.maxSessions ?? 256,
       timeoutMs: config.timeoutMs ?? 30_000,
@@ -337,49 +379,16 @@ export class GeminiPrimedSessions implements PrimedSessions {
       live = await this._ensureProcess();
       const primeMs = Date.now() - primeT0;
 
-      const remainingBeforeCreate = deadline - Date.now();
-      if (remainingBeforeCreate <= 0) {
-        throw new DecisionError(
-          'Decision timed out before session creation',
-          'timeout',
-          'not-dispatched',
-          true,
-          admissionId,
-        );
-      }
+      this._remainingMsOrThrow(deadline, 'Decision timed out before session creation', admissionId);
 
       const branchT0 = Date.now();
-      const created = object(
-        await live.rpc.request(
-          'session/new',
-          {
-            cwd: this._config.cwd,
-            mcpServers: [],
-            _meta: {
-              antigravity: {
-                systemPrompt: { append: composeStandingContext(spec) },
-              },
-            },
-          },
-          remainingBeforeCreate,
-        ),
-      );
-      const createdId = str(created?.sessionId);
-      if (!createdId) {
-        throw new DecisionError(
-          'ACP session/new returned no sessionId',
-          'prime-failed',
-          'not-dispatched',
-          true,
-          admissionId,
-        );
-      }
-      sessionId = createdId;
+      const created = await this._createSession(live, spec, deadline, admissionId, request.signal);
+      sessionId = created.sessionId;
 
       const verifiedModel = await this._configureSession(
         live,
         sessionId,
-        created,
+        created.raw,
         deadline,
         admissionId,
       );
@@ -425,16 +434,11 @@ export class GeminiPrimedSessions implements PrimedSessions {
         );
       }
 
-      const remainingForPrompt = deadline - Date.now();
-      if (remainingForPrompt <= 0) {
-        throw new DecisionError(
-          'Decision timed out before prompt dispatch',
-          'timeout',
-          'not-dispatched',
-          true,
-          admissionId,
-        );
-      }
+      const remainingForPrompt = this._remainingMsOrThrow(
+        deadline,
+        'Decision timed out before prompt dispatch',
+        admissionId,
+      );
 
       const turnT0 = Date.now();
       const { content, tokens } = await this._runPrompt(
@@ -490,9 +494,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
     } finally {
       if (live && sessionId) {
         live.activeTurns.delete(sessionId);
-        if (live.capabilities.sessionCapabilities.close && !live.closing && !live.rpc.closed) {
-          void live.rpc.request('session/close', { sessionId }, 5_000).catch(() => undefined);
-        }
+        this._closeSessionBestEffort(live, sessionId);
       }
       release();
     }
@@ -501,7 +503,9 @@ export class GeminiPrimedSessions implements PrimedSessions {
   async close(): Promise<void> {
     if (this._closed) return;
     this._closed = true;
-    this._slots.drain(this._closedError());
+    const closedError = this._closedError();
+    this._slots.drain(closedError);
+    this._sessionCreateSlots.drain(closedError);
     for (const key of this._keys.keys()) {
       this._emit({ type: 'evicted', key, reason: 'close' });
     }
@@ -585,7 +589,15 @@ export class GeminiPrimedSessions implements PrimedSessions {
   private async _spawnAndInit(): Promise<LiveProcess> {
     const t0 = Date.now();
     const generation = ++this._generation;
-    writeTextOnlyAgent(this._config.cwd, this._config.baseInstructions);
+    const releaseSessionCreate = await this._sessionCreateSlots.acquire(
+      Date.now() + this._config.startupTimeoutMs,
+    );
+    try {
+      if (this._closed) throw this._closedError();
+      writeTextOnlyAgent(this._config.cwd, this._config.baseInstructions);
+    } finally {
+      releaseSessionCreate();
+    }
 
     const launch = agyAcpLaunch({
       bin: this._config.bin,
@@ -653,14 +665,6 @@ export class GeminiPrimedSessions implements PrimedSessions {
         this._config.startupTimeoutMs,
       );
       const capabilities = parseCapabilities(initRaw);
-      if (!capabilities.systemPromptAppend) {
-        throw new DecisionError(
-          'ACP agent does not advertise _meta.antigravity.systemPrompt.append',
-          'prime-failed',
-          'not-dispatched',
-          true,
-        );
-      }
 
       const live: LiveProcess = {
         generation,
@@ -724,8 +728,156 @@ export class GeminiPrimedSessions implements PrimedSessions {
   }
 
   // ---------------------------------------------------------------------------
-  // Session configuration & turn execution
+  // Session creation, configuration & turn execution
   // ---------------------------------------------------------------------------
+
+  private _remainingMsOrThrow(deadline: number, message: string, admissionId: string): number {
+    const ms = deadline - Date.now();
+    if (ms <= 0) {
+      throw new DecisionError(message, 'timeout', 'not-dispatched', true, admissionId);
+    }
+    return ms;
+  }
+
+  private _closeSessionBestEffort(live: LiveProcess, sessionId: string | undefined): void {
+    if (
+      sessionId &&
+      live.capabilities.sessionCapabilities.close &&
+      !live.closing &&
+      !live.rpc.closed
+    ) {
+      void live.rpc.request('session/close', { sessionId }, 5_000).catch(() => undefined);
+    }
+  }
+
+  private async _awaitSettlementOrRecycle<T>(
+    live: LiveProcess,
+    settled: Promise<T>,
+    recycleReason: string,
+  ): Promise<{ readonly settled: true; readonly value: T } | { readonly settled: false }> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race([
+        settled.then((value) => ({ settled: true as const, value })),
+        new Promise<{ readonly settled: false }>((resolveTimer) => {
+          timer = setTimeout(() => resolveTimer({ settled: false }), this._config.cancelAckMs);
+        }),
+      ]);
+      if (!outcome.settled) {
+        await this._recycleProcess(live, recycleReason);
+      }
+      return outcome;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private _settleAbandonedSessionCreate(
+    live: LiveProcess,
+    sessionCreateRpc: Promise<unknown>,
+    releaseSessionCreate: () => void,
+  ): void {
+    const settled = sessionCreateRpc.then(
+      (result) => str(object(result)?.sessionId),
+      () => undefined,
+    );
+    void this._awaitSettlementOrRecycle(live, settled, 'unacknowledged-session-new')
+      .then((outcome) => {
+        if (outcome.settled) this._closeSessionBestEffort(live, outcome.value);
+      })
+      .finally(() => {
+        releaseSessionCreate();
+      });
+  }
+
+  private async _createSession(
+    live: LiveProcess,
+    spec: PrimeSpec,
+    deadline: number,
+    admissionId: string,
+    signal: AbortSignal | undefined,
+  ): Promise<{ sessionId: string; raw: Record<string, unknown> | undefined }> {
+    const standingContext = composeStandingContext(spec).trim();
+    const agentBody = [this._config.baseInstructions, standingContext].filter(Boolean).join('\n\n');
+
+    let releaseSessionCreate: (() => void) | undefined = await this._sessionCreateSlots.acquire(
+      deadline,
+      signal,
+    );
+    try {
+      if (this._closed) throw this._closedError(admissionId);
+      if (live.closing || live.rpc.closed) {
+        throw new DecisionError(
+          'ACP process closed before session creation',
+          'transport',
+          'not-dispatched',
+          true,
+          admissionId,
+        );
+      }
+      if (signal?.aborted) {
+        throw new DecisionError(
+          'Decision aborted before dispatch',
+          'aborted',
+          'not-dispatched',
+          true,
+          admissionId,
+        );
+      }
+      this._remainingMsOrThrow(deadline, 'Decision timed out before session creation', admissionId);
+
+      writeTextOnlyAgent(this._config.cwd, agentBody);
+
+      // Leave session/new without an internal RPC timeout so on deadline/abort we keep
+      // _sessionCreateSlots held in background until session/new settles (or live is recycled),
+      // preventing the next caller from overwriting text-only.md mid-read.
+      const sessionCreateRpc = live.rpc.request('session/new', {
+        cwd: this._config.cwd,
+        mcpServers: [],
+      });
+      sessionCreateRpc.catch(() => undefined);
+
+      const raw = object(
+        await awaitPreDispatch(sessionCreateRpc, deadline, {
+          signal,
+          timeoutMessage: 'Decision timed out before session creation',
+          admissionId,
+          onAbandoned: () => {
+            const release = releaseSessionCreate;
+            releaseSessionCreate = undefined;
+            if (release) this._settleAbandonedSessionCreate(live, sessionCreateRpc, release);
+          },
+        }),
+      );
+
+      const sessionId = str(raw?.sessionId);
+      if (this._closed) {
+        this._closeSessionBestEffort(live, sessionId);
+        throw this._closedError(admissionId);
+      }
+      if (live.closing || live.rpc.closed) {
+        throw new DecisionError(
+          'ACP process closed during session creation',
+          'transport',
+          'not-dispatched',
+          true,
+          admissionId,
+        );
+      }
+      if (!sessionId) {
+        throw new DecisionError(
+          'ACP session/new returned no sessionId',
+          'prime-failed',
+          'not-dispatched',
+          true,
+          admissionId,
+        );
+      }
+      return { sessionId, raw };
+    } finally {
+      releaseSessionCreate?.();
+    }
+  }
 
   private _modelMissingError(detail: string, admissionId: string, cause?: unknown): DecisionError {
     const missing = new NativeModelMissingError('acp', this._config.model, detail);
@@ -750,18 +902,8 @@ export class GeminiPrimedSessions implements PrimedSessions {
       ? parseConfigOptions(created.configOptions)
       : [];
 
-    const remaining = () => {
-      const ms = deadline - Date.now();
-      if (ms <= 0)
-        throw new DecisionError(
-          'Decision timed out configuring session',
-          'timeout',
-          'not-dispatched',
-          true,
-          admissionId,
-        );
-      return ms;
-    };
+    const remainingMsOrThrow = () =>
+      this._remainingMsOrThrow(deadline, 'Decision timed out configuring session', admissionId);
 
     let verifiedModel: string | undefined;
     const modelOpt = findModelOption(configOptions);
@@ -775,7 +917,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
             sessionId,
             modelOpt.id,
             this._config.model,
-            remaining(),
+            remainingMsOrThrow(),
           );
           if (!next) {
             throw this._modelMissingError(
@@ -814,7 +956,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
             await live.rpc.request(
               'session/set_model',
               { sessionId, modelId: this._config.model },
-              remaining(),
+              remainingMsOrThrow(),
             ),
           );
           if (Array.isArray(setReply?.configOptions)) {
@@ -886,7 +1028,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
             sessionId,
             effortOpt.id,
             this._config.effort,
-            remaining(),
+            remainingMsOrThrow(),
           );
           if (!next) {
             throw new DecisionError(
@@ -932,24 +1074,11 @@ export class GeminiPrimedSessions implements PrimedSessions {
   ): Promise<boolean> {
     safeNotify(live.rpc, 'session/cancel', { sessionId });
     const settled = promptPromise.then(
-      () => true,
-      () => true,
+      () => undefined,
+      () => undefined,
     );
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const ack = await Promise.race([
-        settled,
-        new Promise<boolean>((resolveTimer) => {
-          timer = setTimeout(() => resolveTimer(false), this._config.cancelAckMs);
-        }),
-      ]);
-      if (!ack) {
-        await this._recycleProcess(live, 'unacknowledged-cancel');
-      }
-      return ack;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    const outcome = await this._awaitSettlementOrRecycle(live, settled, 'unacknowledged-cancel');
+    return outcome.settled;
   }
 
   private async _runPrompt(
