@@ -18,7 +18,7 @@ function makeTempDir(): string {
 
 type PromptBehavior =
   | 'answer'
-  | 'empty'
+  | 'no-output-tokens'
   | 'slow'
   | 'hang-ack-cancel'
   | 'hang-ignore-cancel'
@@ -28,6 +28,9 @@ type PromptBehavior =
   | 'permission-interaction'
   | 'server-request'
   | 'rate-limit'
+  | 'quota-reached'
+  | 'empty-content'
+  | 'max-tokens'
   | 'crash';
 
 interface AcpDoubleOptions {
@@ -247,7 +250,51 @@ function acpServer(opts: AcpDoubleOptions = {}) {
           if (behavior === 'rate-limit') {
             return fail(429, 'RESOURCE_EXHAUSTED: rate limit exceeded');
           }
-          if (behavior === 'empty') {
+          if (behavior === 'quota-reached') {
+            // Frames captured from agy 1.6.1 on an exhausted subscription (2026-12-20).
+            io.emit({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: sid,
+                update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 },
+              },
+            });
+            io.emit({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: {
+                    type: 'text',
+                    text: '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h23m35s.\n',
+                  },
+                  messageId: 'step-1',
+                },
+              },
+            });
+            return reply({ stopReason: 'end_turn' });
+          }
+          if (behavior === 'empty-content') {
+            return reply({ stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 40 } });
+          }
+          if (behavior === 'max-tokens') {
+            io.emit({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: sid,
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: '{"why":"adds a second rate limiter beside' },
+                },
+              },
+            });
+            return reply({ stopReason: 'max_tokens' });
+          }
+          if (behavior === 'no-output-tokens') {
             return reply({ stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 0 } });
           }
           if (
@@ -674,6 +721,62 @@ describe('GeminiPrimedSessions', () => {
     await expect(
       noEffortOpt.decide({ key: 'k', instructions: 'i' }, { input: 'x' }),
     ).rejects.toMatchObject({ reason: 'prime-failed', dispatch: 'not-dispatched' });
+  });
+
+  test('a decision turn without usable content rejects, never returns content: quota reached, rate limit, max_tokens, no output tokens, empty content', async () => {
+    const rejected: PromptBehavior[] = [
+      'quota-reached',
+      'rate-limit',
+      'max-tokens',
+      'no-output-tokens',
+      'empty-content',
+    ];
+    const server = acpServer({
+      behavior: (input) => rejected.find((behavior) => behavior === input) ?? 'answer',
+    });
+    const sessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-neon',
+      spawn: server.spawn,
+    });
+    cleanup.push(() => sessions.close());
+    const spec = { key: 'k', instructions: 'i' };
+
+    let quota: unknown;
+    try {
+      await sessions.decide(spec, { input: 'quota-reached' });
+    } catch (e) {
+      quota = e;
+    }
+    expect(quota).toBeInstanceOf(DecisionError);
+    expect(quota).toMatchObject({ reason: 'rate-limited', dispatch: 'attempted', settled: true });
+    expect((quota as DecisionError).message).toStartWith('⚠ Individual quota reached');
+
+    // A stop other than end_turn, even with no usage: the partial text sets neither the reason nor the message.
+    await expect(sessions.decide(spec, { input: 'max-tokens' })).rejects.toMatchObject({
+      reason: 'native-failed',
+      dispatch: 'attempted',
+      settled: true,
+      message: 'ACP decision turn stopped with max_tokens',
+    });
+    await expect(sessions.decide(spec, { input: 'rate-limit' })).rejects.toMatchObject({
+      reason: 'rate-limited',
+      dispatch: 'attempted',
+    });
+
+    await expect(sessions.decide(spec, { input: 'no-output-tokens' })).rejects.toMatchObject({
+      reason: 'native-failed',
+      dispatch: 'attempted',
+      message: 'ACP decision turn reported no output tokens',
+    });
+    await expect(sessions.decide(spec, { input: 'empty-content' })).rejects.toMatchObject({
+      reason: 'native-failed',
+      message: 'ACP decision returned empty content',
+    });
+
+    // A rejected decision leaves the warm process serving.
+    expect((await sessions.decide(spec, { input: 'ok' })).content).toBe('reply:ok');
+    expect(server.processes).toHaveLength(1);
   });
 
   test('timeout & abort wait for cancel ack (settled:true) or recycle on unacknowledged cancel (settled:false), and late tool_call recycles', async () => {

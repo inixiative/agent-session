@@ -515,16 +515,6 @@ export class GeminiPrimedSessions implements PrimedSessions {
       );
       const turnMs = Date.now() - turnT0;
 
-      if (!content.trim()) {
-        throw new DecisionError(
-          'ACP decision returned empty content',
-          'native-failed',
-          'attempted',
-          true,
-          admissionId,
-        );
-      }
-
       if (!this._closed) this._recordKey(spec, verifiedModel);
       this._failures = 0;
       this._backoffUntil = 0;
@@ -536,15 +526,15 @@ export class GeminiPrimedSessions implements PrimedSessions {
         key: spec.key,
         prime: primeState,
         ms: totalMs,
-        ...(tokens?.cacheRead !== undefined ? { cacheRead: tokens.cacheRead } : {}),
-        ...(tokens?.input !== undefined ? { input: tokens.input } : {}),
+        ...(tokens.cacheRead !== undefined ? { cacheRead: tokens.cacheRead } : {}),
+        input: tokens.input,
       });
 
       return {
         key: spec.key,
         admissionId,
         content,
-        ...(tokens ? { tokens } : {}),
+        tokens,
         model: verifiedModel,
         threadId: sessionId,
         prime: primeState,
@@ -1163,7 +1153,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
     signal: AbortSignal | undefined,
     admissionId: string,
     onDispatched: () => void,
-  ): Promise<{ content: string; tokens?: SessionTokens }> {
+  ): Promise<{ content: string; tokens: SessionTokens }> {
     if (signal?.aborted) {
       throw new DecisionError(
         'Decision aborted before dispatch',
@@ -1251,8 +1241,31 @@ export class GeminiPrimedSessions implements PrimedSessions {
 
       if (turn.abortWith) throw turn.abortWith;
       const respObj = object(response);
-      const usageTokens = acpTokens(respObj?.usage) ?? turn.tokens;
-      return { content: turn.text, tokens: usageTokens };
+      const stopReason = str(respObj?.stopReason);
+      if (stopReason !== 'end_turn') {
+        throw new DecisionError(
+          `ACP decision turn stopped with ${stopReason ?? 'no stopReason'}`,
+          'native-failed',
+          'attempted',
+          true,
+          admissionId,
+        );
+      }
+      const tokens = acpTokens(respObj?.usage) ?? turn.tokens;
+      const text = turn.text.trim();
+      // why: agy reports an exhausted quota as `end_turn` with its quota message as the agent message and no usage.
+      if (!tokens?.output)
+        throw Error(text.slice(0, 200) || 'ACP decision turn reported no output tokens');
+      if (!text) {
+        throw new DecisionError(
+          'ACP decision returned empty content',
+          'native-failed',
+          'attempted',
+          true,
+          admissionId,
+        );
+      }
+      return { content: turn.text, tokens };
     } catch (error) {
       if (abortedInFlight) {
         const ack = await this._awaitCancelAck(live, sessionId, promptPromise);
