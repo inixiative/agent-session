@@ -1291,6 +1291,25 @@ describe('ClaudeInSessionDecisions', () => {
     expect(cli.results).toEqual(['READY']);
   });
 
+  test('ready() called before a builder ends resolves when the rebuilt setup is ready', async () => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { cli, host } = await setup(
+      { beforeSpawn: (type) => (type === 'foundry-warden' ? gate : undefined) },
+      { setupDeadlineMs: 10_000 },
+    );
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    const ready = host.ready(10_000).then(() => 'resolved');
+    await until(() => [...cli.tasks.values()].some((t) => t.type === 'foundry-dispatch'));
+    cli.endTask('root');
+    release();
+    await until(() => host.setup.status === 'ready');
+    expect(host.setup.status).toBe('ready');
+    expect(await Promise.race([ready, tick(200).then(() => 'still waiting')])).toBe('resolved');
+  });
+
   test('a root that dies is set up again, a bounded number of times', async () => {
     const { cli, host } = await setup({}, { maxSetups: 2 });
     host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
