@@ -31,20 +31,7 @@
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from 'node:crypto';
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fchmodSync,
-  constants as fsConstants,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  realpathSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
   ACP_PROTOCOL_VERSION,
@@ -87,6 +74,7 @@ import {
   primeHash,
   Slots,
 } from './primed';
+import { writePrivateFile } from './private-file';
 import { buildStrippedEnv } from './process-env';
 
 const DEFAULT_BASE =
@@ -221,7 +209,8 @@ function writeTextOnlyAgent(cwd: string, body: string): void {
   chmodSync(dir, 0o700);
   const filePath = join(dir, `${TEXT_ONLY_AGENT_NAME}.md`);
   assertNotSymlink(filePath);
-  const content = Buffer.from(
+  writePrivateFile(
+    filePath,
     [
       '---',
       `name: ${TEXT_ONLY_AGENT_NAME}`,
@@ -237,37 +226,7 @@ function writeTextOnlyAgent(cwd: string, body: string): void {
       body.trim(),
       '',
     ].join('\n'),
-    'utf8',
   );
-  const tmpPath = join(dir, `.${TEXT_ONLY_AGENT_NAME}.${randomUUID()}.tmp`);
-  const flags =
-    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
-  let fd: number | undefined;
-  try {
-    fd = openSync(tmpPath, flags, 0o600);
-    fchmodSync(fd, 0o600);
-    let offset = 0;
-    while (offset < content.length) {
-      offset += writeSync(fd, content, offset, content.length - offset);
-    }
-    closeSync(fd);
-    fd = undefined;
-    renameSync(tmpPath, filePath);
-  } catch (error) {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        /* ignore close error */
-      }
-    }
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      /* ignore cleanup error */
-    }
-    throw error;
-  }
 }
 
 export class GeminiPrimedSessions implements PrimedSessions {

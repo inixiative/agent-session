@@ -1,8 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { codexAuthFile, type SignInProcess, startSignIn } from '../src/sign-in';
+import { dirname, join } from 'node:path';
+import {
+  type SignInProcess,
+  startSignIn,
+  writeAntigravityLogin,
+  writeCodexLogin,
+} from '../src/sign-in';
 
 const TOKEN = `sk-ant-oat01-${'x'.repeat(40)}`;
 const PAGE = 'https://claude.ai/oauth/authorize?abc';
@@ -185,11 +198,12 @@ describe('startSignIn', () => {
   });
 });
 
-describe('Antigravity native profile', () => {
+describe('Antigravity sign-in', () => {
+  const loginFilePath = () =>
+    join(directory, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
   const consent = 'https://accounts.google.com/o/oauth2/auth?state=test&code_challenge=challenge';
   function login() {
     const cli = fakeCli();
-    const status = fakeCli();
     const output: string[] = [];
     const signIn = startSignIn('agy', {
       profileDirectory: directory,
@@ -205,13 +219,12 @@ describe('Antigravity native profile', () => {
         KINGDOM_BOOTSTRAP_TOKEN: 'private',
       },
       onOutput: (line) => output.push(line),
-      spawn: (args, env) =>
-        args[2] === '--status' ? status.spawn(args, env) : cli.spawn(args, env),
+      spawn: cli.spawn,
     });
-    return { cli, status, output, signIn };
+    return { cli, output, signIn };
   }
-  test('accepts only Google consent and keeps the authorization code and profile private', async () => {
-    const { cli, status, output, signIn } = login();
+  test('accepts only Google consent, keeps the authorization code private and returns the login', async () => {
+    const { cli, output, signIn } = login();
     expect(cli.seen.argv).toEqual(['agy', 'login', '--no-browser']);
     expect(cli.seen.env).toEqual({
       PATH: '/bin',
@@ -231,12 +244,13 @@ describe('Antigravity native profile', () => {
     expect(() => signIn.sendCode('replay')).toThrow();
     expect(cli.typed).toEqual(['private-code\r']);
     cli.say('private-code\n');
+    mkdirSync(dirname(loginFilePath()), { recursive: true });
+    writeFileSync(
+      loginFilePath(),
+      JSON.stringify({ token: { access_token: 'access', refresh_token: 'refresh' } }),
+    );
     cli.end(0);
-    status.say('signed-in user\n');
-    status.end(0);
-    expect(await signIn.result).toEqual({ runtime: 'agy' });
-    expect(status.seen.argv).toEqual(['agy', 'login', '--status']);
-    expect(status.seen.env).toEqual(cli.seen.env);
+    expect(await signIn.result).toEqual({ accessToken: 'access', refreshToken: 'refresh' });
     expect(output).toEqual([]);
   });
   test('finds the consent URL even after a partial URL in the same terminal write', async () => {
@@ -251,16 +265,31 @@ describe('Antigravity native profile', () => {
     cli.end(0);
     await expect(signIn.result).rejects.toThrow('new sign-in');
   });
-  test('refuses a failed login check without revealing account details', async () => {
-    const { cli, status, signIn, output } = login();
+  test('a sign-in that left no login file fails', async () => {
+    const { cli, signIn } = login();
     cli.say(`${consent}\n`);
     await signIn.url;
-    signIn.sendCode('wrong');
+    signIn.sendCode('code');
     cli.end(0);
-    status.say('account details\n');
-    status.end(1);
-    await expect(signIn.result).rejects.toThrow('could not be verified');
-    expect(output).toEqual([]);
+    await expect(signIn.result).rejects.toThrow('left no Antigravity login');
+  });
+  test('a stored Antigravity login is written as an expired refresh-only login file beside its empty marker', () => {
+    writeAntigravityLogin(directory, 'refresh');
+    const file = loginFilePath();
+    chmodSync(file, 0o644);
+    writeAntigravityLogin(directory, 'refresh');
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+      token: {
+        access_token: '',
+        token_type: 'Bearer',
+        refresh_token: 'refresh',
+        expiry: '1970-01-01T00:00:00.000Z',
+      },
+      auth_method: 'consumer',
+      unified: true,
+    });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(`${file}-session`, 'utf8')).toBe('');
   });
   test('cancellation terminates the login and cannot be resumed', async () => {
     const { signIn, cli } = login();
@@ -269,17 +298,11 @@ describe('Antigravity native profile', () => {
     expect(cli.isRunning()).toBe(false);
     expect(() => signIn.sendCode('late')).toThrow();
   });
-  test('cancellation while checking the native session stops verification', async () => {
-    const { cli, status, signIn } = login();
-    cli.say(`${consent}\n`);
-    await signIn.url;
-    signIn.sendCode('code');
-    cli.end(0);
-    await Bun.sleep(0);
-    expect(status.seen.argv).toEqual(['agy', 'login', '--status']);
-    signIn.cancel();
-    await expect(signIn.result).rejects.toThrow('cancelled');
-    expect(status.isRunning()).toBe(false);
+  test('refuses a directory that already holds a login before launching', async () => {
+    writeAntigravityLogin(directory, 'earlier');
+    const { cli, signIn } = login();
+    await expect(signIn.result).rejects.toThrow('already holds an Antigravity login');
+    expect(cli.seen.argv).toEqual([]);
   });
   test('rejects a shared home before launching', async () => {
     const cli = fakeCli();
@@ -289,14 +312,17 @@ describe('Antigravity native profile', () => {
   });
 });
 
-test('a released Codex profile contains only the account and short-lived credentials', () => {
+test('a stored Codex login holds only the account and short-lived credentials', () => {
   const login = {
     accessToken: 'token',
     idToken: 'identity',
     accountId: 'account',
     refreshToken: 'never-copy',
   };
-  expect(codexAuthFile(login)).toEqual({
+  writeCodexLogin(directory, login);
+  const file = join(directory, 'auth.json');
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
     OPENAI_API_KEY: null,
     auth_mode: 'chatgpt',
     tokens: {

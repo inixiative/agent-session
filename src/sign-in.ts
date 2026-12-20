@@ -1,17 +1,17 @@
 /**
  * A subscription sign-in with no terminal of the person's own: `claude setup-token` (Anthropic's
  * inference-only, one-year token) or `codex login` runs on a pseudo-terminal in a directory of its
- * own. Antigravity keeps the login in its native profile and returns only its status. The
- * machine's own logins are never read or written, and a printed token never reaches `onOutput`.
+ * own, and so does `agy login`, whose login is read back from that directory. The machine's own
+ * logins are never read or written, and a printed token never reaches `onOutput`.
  */
-import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { writePrivateFile } from './private-file';
 import { inheritedProcessEnv } from './process-env';
 import { PROFILE_VARIABLE } from './profile-variable';
 
-type TokenRuntime = keyof typeof PROFILE_VARIABLE;
-export type SignInRuntime = TokenRuntime | 'agy';
+export type SignInRuntime = keyof typeof PROFILE_VARIABLE | 'agy';
 
 export interface SignInTokens {
   accessToken: string;
@@ -28,7 +28,7 @@ export interface SignInProcess {
 }
 
 export interface SignInOptions {
-  /** An existing private directory that holds only this sign-in. Retain it for the native Antigravity CLI only. */
+  /** An existing private directory that holds only this sign-in. */
   profileDirectory: string;
   /** The environment the CLI inherits; keys that would select another login or metered billing are dropped. */
   env?: Record<string, string | undefined>;
@@ -40,14 +40,14 @@ export interface SignInOptions {
   spawn?: (argv: string[], env: Record<string, string | undefined>) => SignInProcess;
 }
 
-export interface SignIn<Result = SignInTokens> {
+export interface SignIn {
   /** The page to open. Rejects if the CLI ends without printing one. */
   url: Promise<string>;
   /** With `deviceAuth`, the code to enter on that page. */
   userCode: Promise<string>;
   /** Types the code the sign-in page shows into the CLI. */
   sendCode(code: string): void;
-  result: Promise<Result>;
+  result: Promise<SignInTokens>;
   cancel(): void;
 }
 
@@ -100,22 +100,29 @@ const onTerminal = (argv: string[], env: Record<string, string | undefined>): Si
   };
 };
 
-export function codexAuthFile(login: { idToken: string; accessToken: string; accountId: string }) {
-  return {
-    OPENAI_API_KEY: null,
-    auth_mode: 'chatgpt',
-    tokens: {
-      id_token: login.idToken,
-      access_token: login.accessToken,
-      account_id: login.accountId,
-      refresh_token: '',
-    },
-    last_refresh: new Date().toISOString(),
-  };
+/** Puts a stored Codex login in a private `CODEX_HOME`. It holds no refresh token. */
+export function writeCodexLogin(
+  codexHome: string,
+  login: { idToken: string; accessToken: string; accountId: string },
+) {
+  writePrivateFile(
+    join(codexHome, 'auth.json'),
+    JSON.stringify({
+      OPENAI_API_KEY: null,
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: login.idToken,
+        access_token: login.accessToken,
+        account_id: login.accountId,
+        refresh_token: '',
+      },
+      last_refresh: new Date().toISOString(),
+    }),
+  );
 }
 
-const readCodexTokens = (directory: string): SignInTokens => {
-  const file = join(directory, 'auth.json');
+const fetchCodexLoginOrThrow = (profileDirectory: string): SignInTokens => {
+  const file = join(profileDirectory, 'auth.json');
   if (!existsSync(file)) throw Error('codex login left no ChatGPT login');
   const { tokens } = JSON.parse(readFileSync(file, 'utf8')) ?? {};
   const { access_token, refresh_token, id_token } = tokens ?? {};
@@ -124,7 +131,39 @@ const readCodexTokens = (directory: string): SignInTokens => {
   return { accessToken: access_token, refreshToken: refresh_token, idToken: id_token };
 };
 
-type NativeLogin = { runtime: 'agy' };
+const antigravityLoginFilePath = (home: string) =>
+  join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
+
+const fetchAntigravityLoginOrThrow = (profileDirectory: string): SignInTokens => {
+  const file = antigravityLoginFilePath(profileDirectory);
+  if (!existsSync(file)) throw Error('agy login left no Antigravity login');
+  const { token } = JSON.parse(readFileSync(file, 'utf8')) ?? {};
+  const { access_token, refresh_token } = token ?? {};
+  if (!access_token || !refresh_token) throw Error('agy login left no Antigravity login');
+  return { accessToken: access_token, refreshToken: refresh_token };
+};
+
+/** Puts a stored Antigravity login in a private home. Run `agy` with `HOME` set to it; the CLI renews the login there. */
+export function writeAntigravityLogin(home: string, refreshToken: string) {
+  const file = antigravityLoginFilePath(home);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writePrivateFile(
+    file,
+    JSON.stringify({
+      token: {
+        // why: empty and expired, so the CLI renews from the refresh token before its first request.
+        access_token: '',
+        token_type: 'Bearer',
+        refresh_token: refreshToken,
+        expiry: new Date(0).toISOString(),
+      },
+      auth_method: 'consumer',
+      unified: true,
+    }),
+  );
+  // why: the CLI reads the login only when this empty file sits beside it.
+  writePrivateFile(`${file}-session`, '');
+}
 
 function signInCommand(runtime: SignInRuntime, deviceAuth?: boolean) {
   if (runtime === 'agy') return ['agy', 'login', '--no-browser'];
@@ -144,6 +183,9 @@ function fetchSignInEnvironmentOrThrow(runtime: SignInRuntime, options: SignInOp
       (process.getuid && directory.uid !== process.getuid())
     )
       throw Error('Antigravity requires a private profile directory');
+    // why: an earlier login left here would be returned as this sign-in's.
+    if (existsSync(antigravityLoginFilePath(profileDirectory)))
+      throw Error('This profile directory already holds an Antigravity login');
     return {
       PATH: source.PATH,
       HOME: profileDirectory,
@@ -174,16 +216,7 @@ function isGoogleConsentPage(link: string) {
   return true;
 }
 
-export function startSignIn(runtime: 'agy', options: SignInOptions): SignIn<NativeLogin>;
-export function startSignIn(runtime: TokenRuntime, options: SignInOptions): SignIn;
-export function startSignIn(
-  runtime: SignInRuntime,
-  options: SignInOptions,
-): SignIn<SignInTokens | NativeLogin>;
-export function startSignIn(
-  runtime: SignInRuntime,
-  options: SignInOptions,
-): SignIn<SignInTokens | NativeLogin> {
+export function startSignIn(runtime: SignInRuntime, options: SignInOptions): SignIn {
   const { profileDirectory, deviceAuth, onOutput, spawn = onTerminal } = options;
   const argv = signInCommand(runtime, deviceAuth);
   let sent = false;
@@ -193,13 +226,12 @@ export function startSignIn(
   let child: SignInProcess | undefined;
   let state: 'running' | 'ended' | 'cancelled' = 'running';
 
-  const run = async (): Promise<SignInTokens | NativeLogin> => {
+  const run = async (): Promise<SignInTokens> => {
     const env = fetchSignInEnvironmentOrThrow(runtime, options);
     if (runtime === 'codex')
-      writeFileSync(
+      writePrivateFile(
         join(profileDirectory, 'config.toml'),
         'cli_auth_credentials_store = "file"\n',
-        { mode: 0o600 },
       );
     // why: spawned before the first await, so `sendCode` and `cancel` reach it from the start.
     child = spawn(argv, env);
@@ -250,14 +282,9 @@ export function startSignIn(
     if (exit !== 0) throw Error(`${command} did not finish`);
     if (runtime === 'agy') {
       if (!page || !sent) throw Error('Antigravity did not complete a new sign-in');
-      child = spawn(['agy', 'login', '--status'], env);
-      await child.output.pipeTo(new WritableStream());
-      const status = await child.exited;
-      if (status !== 0 || state !== 'running')
-        throw Error('Antigravity sign-in could not be verified');
-      return { runtime };
+      return fetchAntigravityLoginOrThrow(profileDirectory);
     }
-    if (runtime === 'codex') return readCodexTokens(profileDirectory);
+    if (runtime === 'codex') return fetchCodexLoginOrThrow(profileDirectory);
     if (!token) throw Error(`${command} did not print a token`);
     return { accessToken: token };
   };

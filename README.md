@@ -416,11 +416,18 @@ or metered billing are dropped from the environment, a printed token never reach
 `onOutput`. There is no time limit: the caller cancels, and removes the directory. Needs a Bun with terminal support.
 
 `startSignIn('agy', { profileDirectory })` starts the official Antigravity CLI with
-`agy login --no-browser`. Supply a private, absolute directory in an isolated host dedicated
-to one person. Open `url` for that person and pass their one-time code to `sendCode`.
-The CLI retains its own profile. After `agy login --status` succeeds, `result` resolves to
-`{ runtime: 'agy' }`. Terminal output stays private. Retain that home for the same
-person's official CLI sessions. Cancel abandoned sign-ins and discard incomplete profiles.
+`agy login --no-browser`. Supply a private, absolute directory. Open `url` for the person and
+pass their one-time code to `sendCode`. `result` resolves to the login the CLI wrote in that
+directory (`accessToken`, `refreshToken`); terminal output stays private. Linux only: on
+macOS the CLI keeps its login in the keychain. Store the refresh token and remove the
+directory.
+
+`writeAntigravityLogin(home, refreshToken)` and `writeCodexLogin(codexHome, login)` put a
+stored login in a private directory on a host. Run `agy` with `HOME` set to that home: the
+official CLI renews the login there before its first request. Measured on 2026-12-20: one
+login moved between fresh Linux hosts, and one warm `agy acp` process answering concurrent
+decisions from it. Several hosts renewing one login at the same time is expected to work,
+because Google's refresh token does not rotate, and has not been measured.
 See [Google's supported uses](https://antigravity.google/terms/).
 
 ## Roadmap
