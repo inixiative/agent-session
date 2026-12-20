@@ -37,6 +37,10 @@ type Behavior = {
   endsAtOnce?: (prompt: string) => boolean;
   /** A member waits for this before its `moment` call (one that has started but not held yet). */
   beforeMoment?: (prompt: string) => Promise<void> | undefined;
+  /** Delay before spawning a matching subagent (e.g. a replacement dispatcher still starting). */
+  beforeSpawn?: (type: string, description: string) => Promise<void> | undefined;
+  /** Delay before a stopped dispatcher emits task_notification. */
+  dispatcherStopDelayMs?: number;
 };
 
 /**
@@ -105,6 +109,7 @@ function mainCli(behavior: Behavior = {}) {
   const spawned = new Map<string, number>();
   let skipped = false;
   const spawn = async (by: string | undefined, type: string, description: string) => {
+    await behavior.beforeSpawn?.(type, description);
     const toolUseId = `toolu_${++seq}`;
     if (by) spawned.set(by, (spawned.get(by) ?? 0) + 1);
     if (by)
@@ -229,6 +234,8 @@ function mainCli(behavior: Behavior = {}) {
       if (!tasks.has(taskId)) return;
       if (!result || result.startsWith('Foundry is done') || result.startsWith('No agents')) {
         if (result?.startsWith('No agents')) errors.push(`${token}: ${result}`);
+        if (type === 'foundry-dispatch' && behavior.dispatcherStopDelayMs)
+          await tick(behavior.dispatcherStopDelayMs);
         return end(taskId, 'completed');
       }
       for (const line of result.split('\n')) {
@@ -764,6 +771,159 @@ describe('ClaudeInSessionDecisions', () => {
     const r = await host.decide(spec('a'), { input: 'M', standby: 'S' });
     expect(r.content).toBe('ANS:M');
     expect(cli.results).toEqual(['READY']);
+  });
+
+  test('single-dispatcher recycle keeps serving until the replacement generation starts', async () => {
+    let releaseG2!: () => void;
+    const g2Gate = new Promise<void>((resolve) => {
+      releaseG2 = resolve;
+    });
+    const { cli, host, events } = await setup(
+      {
+        dispatcherContext: 6_000,
+        beforeSpawn: (type, description) =>
+          type === 'foundry-dispatch' && description === 'g2' ? g2Gate : undefined,
+      },
+      { recycleTokens: 10_000 },
+    );
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    await host.ready(3_000);
+    // Triggers recycle on the sole dispatcher while g2 is still spawning.
+    expect((await host.decide(spec('a'), { input: 'M1', standby: 'S' })).content).toBe('ANS:M1');
+    await until(() => events.some((e) => e.type === 'process-recycled'));
+    // Wait for g1's last spare to hold, then consume it while g2 still hasn't received its taskId.
+    await tick();
+    expect((await host.decide(spec('a'), { input: 'M2', standby: 'S' })).content).toBe('ANS:M2');
+    await tick();
+    // Old generation must stay alive until g2 gets its taskId, so serving() never blinks false.
+    expect(host.serving()).toBe(true);
+    expect([...cli.tasks.values()].some((t) => t.token === 'g1')).toBe(true);
+    // A decision arriving mid-recycle queues onto g2 and finishes once g2 starts, while g1 stops cleanly.
+    const m3 = host.decide(spec('a'), { input: 'M3', standby: 'S' });
+    releaseG2();
+    expect((await m3).content).toBe('ANS:M3');
+    await until(() => ![...cli.tasks.values()].some((t) => t.token === 'g1'));
+    expect(host.serving()).toBe(true);
+  });
+
+  test('empty prestart mid-recycle keeps serving until the replacement dispatcher starts', async () => {
+    let releaseG2!: () => void;
+    const g2Gate = new Promise<void>((resolve) => {
+      releaseG2 = resolve;
+    });
+    const { cli, host, events } = await setup(
+      {
+        dispatcherContext: 6_000,
+        beforeSpawn: (type, description) =>
+          type === 'foundry-dispatch' && description === 'g2' ? g2Gate : undefined,
+      },
+      { recycleTokens: 10_000 },
+    );
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    await host.ready(3_000);
+    expect((await host.decide(spec('a'), { input: 'M1', standby: 'S' })).content).toBe('ANS:M1');
+    await until(() => events.some((e) => e.type === 'process-recycled'));
+    await tick();
+    expect((await host.decide(spec('a'), { input: 'M2', standby: 'S' })).content).toBe('ANS:M2');
+    // Clearing desired roles mid-recycle must not stop g1 before g2 starts.
+    host.prestart('t', []);
+    await tick();
+    expect(host.serving()).toBe(true);
+    expect([...cli.tasks.values()].some((t) => t.token === 'g1')).toBe(true);
+    releaseG2();
+    await until(() => ![...cli.tasks.values()].some((t) => t.token === 'g1'));
+    expect(host.serving()).toBe(true);
+  });
+
+  test('wedged replacement releases the recycle hold after setupDeadlineMs so serving() flips false', async () => {
+    const neverStarts = new Promise<void>(() => {});
+    const { cli, host, events } = await setup(
+      {
+        dispatcherContext: 6_000,
+        beforeSpawn: (type, description) =>
+          type === 'foundry-dispatch' && description === 'g2' ? neverStarts : undefined,
+      },
+      { recycleTokens: 10_000, setupDeadlineMs: 120 },
+    );
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    await host.ready(3_000);
+    expect((await host.decide(spec('a'), { input: 'M1', standby: 'S' })).content).toBe('ANS:M1');
+    await until(() => events.some((e) => e.type === 'process-recycled'));
+    await tick();
+    expect((await host.decide(spec('a'), { input: 'M2', standby: 'S' })).content).toBe('ANS:M2');
+    await tick();
+    expect(host.serving()).toBe(true);
+    await until(() => !host.serving(), 1_000);
+    expect(host.serving()).toBe(false);
+    expect([...cli.tasks.values()].some((t) => t.token === 'g1')).toBe(false);
+  });
+
+  test('multi-dispatcher recycle under subagent cap stops the old dispatcher immediately without deadlock', async () => {
+    const { cli, host, events } = await setup(
+      { dispatcherContext: 4_000, limit: 5 },
+      { recycleTokens: 10_000, dispatchers: 2 },
+    );
+    host.prestart('t', [
+      { spec: spec('b'), standby: 'S' },
+      { spec: spec('a'), standby: 'S' },
+    ]);
+    await host.ready(3_000);
+    expect((await host.decide(spec('a'), { input: 'M1', standby: 'S' })).content).toBe('ANS:M1');
+    await tick();
+    expect(events.some((e) => e.type === 'process-recycled')).toBe(true);
+    // g3 is awaiting a slot at limit=5; queue another role before consuming g2's last spare.
+    host.prestart('t', [
+      { spec: spec('b'), standby: 'S' },
+      { spec: spec('a'), standby: 'S' },
+      { spec: spec('c'), standby: 'S' },
+    ]);
+    expect((await host.decide(spec('a'), { input: 'M2', standby: 'S' })).content).toBe('ANS:M2');
+    // g1 is already running, so g2 stops at once to free a slot for g3 without spinning root.
+    await until(() => [...cli.tasks.values()].some((t) => t.token === 'g3'), 2_000);
+    expect([...cli.tasks.values()].some((t) => t.token === 'g2')).toBe(false);
+    expect([...cli.tasks.values()].some((t) => t.token === 'g3')).toBe(true);
+    expect(host.serving()).toBe(true);
+  });
+
+  test('synchronized multi-dispatcher recycle holds the last stopping dispatcher until a replacement starts', async () => {
+    let releaseReplacements!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseReplacements = resolve;
+    });
+    const { cli, host, events } = await setup(
+      {
+        dispatcherContext: 6_000,
+        dispatcherStopDelayMs: 25,
+        beforeSpawn: (type, description) =>
+          type === 'foundry-dispatch' && (description === 'g3' || description === 'g4')
+            ? gate
+            : undefined,
+      },
+      { recycleTokens: 10_000, dispatchers: 2 },
+    );
+    host.prestart('t', [
+      { spec: spec('a'), standby: 'S' },
+      { spec: spec('b'), standby: 'S' },
+    ]);
+    await host.ready(3_000);
+    await Promise.all([
+      host.decide(spec('a'), { input: 'M1a', standby: 'S' }),
+      host.decide(spec('b'), { input: 'M1b', standby: 'S' }),
+    ]);
+    await until(() => events.filter((e) => e.type === 'process-recycled').length === 2);
+    await tick();
+    await Promise.all([
+      host.decide(spec('a'), { input: 'M2a', standby: 'S' }),
+      host.decide(spec('b'), { input: 'M2b', standby: 'S' }),
+    ]);
+    await tick(40);
+    // One of g1/g2 may stop, but the last one stays alive until g3 or g4 starts.
+    expect(host.serving()).toBe(true);
+    const liveOld = [...cli.tasks.values()].filter((t) => t.token === 'g1' || t.token === 'g2');
+    expect(liveOld.length).toBe(1);
+    releaseReplacements();
+    await until(() => ![...cli.tasks.values()].some((t) => t.token === 'g1' || t.token === 'g2'));
+    expect(host.serving()).toBe(true);
   });
 
   test('roles split into fixed slices, one dispatcher each; a fan-out is refilled through every dispatcher at once', async () => {

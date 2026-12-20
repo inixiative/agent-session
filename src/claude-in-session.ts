@@ -78,6 +78,9 @@ const ROOT_TOKEN = 'root';
 /** How long a decision reserved on a spare still starting waits for it before starting its own member. */
 const RESERVE_START_MS = 2_000;
 
+/** Max time a stopping last dispatcher is held waiting for its replacement before letting health checks recover. */
+const RECYCLE_HOLD_MS = 15_000;
+
 /** Failed starts in a row (spares that ended before they held) after which a role waits before its next. */
 const FAILED_STARTS_BEFORE_BACKOFF = 3;
 
@@ -223,6 +226,9 @@ interface Starter {
   issued?: boolean;
   /** A dispatcher's slice of the roles. */
   slice?: number;
+  stopSent?: boolean;
+  recycleHoldReleased?: boolean;
+  recycleHoldTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface Member {
@@ -316,7 +322,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
   private readonly _spares = new Map<string, Spare>();
   private readonly _members = new Set<Member>();
   /** Spawns the CLI refused (its subagent cap): they go out again once one of ours ends. */
-  private _awaitingSlot: Spare[] = [];
+  private _awaitingSlot: Array<Spare | Starter> = [];
   /** Roles to keep pre-started: definition name → its decision key, composed text and standby. */
   private _desired = new Map<string, { key: string; composed: string; standbyHash: string }>();
   /** Roles whose spares ended before holding, in a row: definition name → count and the pending wait. */
@@ -419,9 +425,9 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       !this._detached &&
       !!this._host?.alive() &&
       this._roots.length > 0 &&
-      this._roots.every((root) => !!root.taskId && !root.ended) &&
+      this._roots.every((root) => this._isRunning(root)) &&
       // A dispatcher actually running (an old generation serves while a new one starts).
-      [...this._gens.values()].some((gen) => !!gen.taskId && !gen.ended)
+      [...this._gens.values()].some((gen) => this._isRunning(gen))
     );
   }
 
@@ -481,6 +487,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         );
     }
     this._spares.clear();
+    for (const gen of this._gens.values()) this._clearRecycleHold(gen);
     this._gens.clear();
     this._roots = [];
     this._current = [];
@@ -558,11 +565,8 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         // A dispatcher the root was given and skipped goes out again.
         if (starter.kind === 'root')
           for (const gen of this._gens.values())
-            if (gen.root === starter && gen.issued && !gen.toolUseId && !gen.ended) {
-              gen.issued = false;
-              const line = `${IN_SESSION_AGENTS.dispatch} ${gen.token}`;
-              if (!starter.lines.includes(line)) starter.lines.push(line);
-            }
+            if (gen.root === starter && gen.issued && !gen.toolUseId && !gen.ended)
+              this._reissue(gen);
         this._feed(starter);
         if (starter.kind === 'dispatch') {
           this._replenish();
@@ -716,16 +720,24 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       if (raw.subtype === 'task_started' && taskId) {
         owner.taskId = taskId;
         if (owner === this._roots[0]) this._rootStartedAt = Date.now();
+        if ('kind' in owner && owner.kind === 'dispatch') {
+          for (const gen of this._gens.values()) {
+            if (gen !== owner && gen.stopping) this._feed(gen);
+          }
+        }
         if ('name' in owner && raw.prompt !== undefined && raw.prompt !== owner.prompt)
           owner.violation = 'input was not the composed input';
       }
       if (raw.subtype === 'task_notification') {
         this._ended(owner, String(raw.status ?? 'unknown'));
         // A slot freed: one refused spawn goes out again.
-        const waiting = this._awaitingSlot.shift();
-        if (waiting) {
-          this._reissue(waiting);
-          if (waiting.gen) this._feed(waiting.gen);
+        while (this._awaitingSlot.length) {
+          const waiting = this._awaitingSlot.shift();
+          if (!waiting) break;
+          const parent = this._reissue(waiting);
+          if (!parent) continue;
+          this._feed(parent);
+          break;
         }
       }
       return true;
@@ -741,7 +753,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         const spawned = this._byToolUse(block.tool_use_id);
         const text = JSON.stringify(block.content ?? '');
         if (spawned && !spawned.taskId && (block.is_error === true || !text.includes('launched')))
-          this._unstarted(spawned, owner);
+          this._unstarted(spawned);
       }
     const usage = message?.usage as Record<string, number> | undefined;
     if (raw.type === 'assistant' && usage) {
@@ -928,14 +940,16 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         new DecisionError('In-session decisions closed', 'closed', 'not-dispatched', true),
       );
     this._desired = new Map();
+    this._awaitingSlot = [];
     // Drained the way a recycle is: members are retired (they end into their live dispatchers),
     // and each dispatcher ends into the root once empty. The root is never ended: its end would
     // reach the main thread, which may go on without in-session decisions.
     for (const spare of this._spares.values()) this._retire(spare);
     for (const gen of this._gens.values()) {
+      this._clearRecycleHold(gen);
       gen.stopping = true;
       gen.lines = [];
-      this._endIfEmpty(gen);
+      this._feed(gen);
     }
   }
 
@@ -1067,7 +1081,10 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     if (at < 0) return;
     const lost = new Set([...this._gens.values()].filter((gen) => gen.root === ended));
     const orphaned = [...this._spares.values()].filter((sp) => !sp.done && lost.has(sp.gen));
-    for (const gen of lost) this._gens.delete(gen.token);
+    for (const gen of lost) {
+      this._clearRecycleHold(gen);
+      this._gens.delete(gen.token);
+    }
     this._roots[at] = this._newRoot();
     this._setup = this._setupStatus('starting', Date.now());
     this._resetReady();
@@ -1136,7 +1153,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       if (spare.gen === old && !spare.member && !spare.done) spare.superseded = true;
     this._newGeneration(slice);
     this._replenish();
-    this._endIfEmpty(old);
+    this._feed(old);
   }
 
   /** Keep every wanted role in a slice: a role keeps its slice; a new one joins the smallest. */
@@ -1173,7 +1190,23 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         if (spawned) spawned.issued = true;
       }
       text = lines.join('\n');
-    } else if (starter.stopping && starter.kind === 'dispatch' && this._empty(starter)) text = STOP;
+    } else if (this._isReadyToStop(starter)) {
+      // why: hold the last running dispatcher briefly until a replacement starts so serving() never blinks.
+      if (
+        this._closed ||
+        starter.recycleHoldReleased ||
+        starter.stopSent ||
+        [...this._gens.values()].some(
+          (other) => other !== starter && this._isRunning(other) && !other.stopSent,
+        )
+      ) {
+        this._clearRecycleHold(starter);
+        starter.stopSent = true;
+        text = STOP;
+      } else {
+        this._armRecycleHold(starter);
+      }
+    }
     if (!text) return;
     const { requestId, rpcId } = starter.next;
     starter.next = undefined;
@@ -1184,27 +1217,39 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     });
   }
 
+  private _isRunning(starter: Starter): boolean {
+    return !!starter.taskId && !starter.ended;
+  }
+
   private _empty(gen: Starter): boolean {
     return ![...this._spares.values()].some((s) => s.gen === gen && !s.done);
   }
 
-  private _endIfEmpty(gen: Starter): void {
-    if (gen.stopping && this._empty(gen)) this._feed(gen);
+  private _isReadyToStop(gen: Starter): boolean {
+    return (
+      gen.stopping === true &&
+      gen.kind === 'dispatch' &&
+      this._gens.has(gen.token) &&
+      !gen.root?.ended &&
+      this._empty(gen)
+    );
   }
 
-  /** Stop a starter at close: its next call ends it. */
-  private _stop(starter: Starter): void {
-    starter.stopping = true;
-    starter.lines = [];
-    if (starter.next) {
-      const { requestId, rpcId } = starter.next;
-      starter.next = undefined;
-      this._host?.mcpReply(requestId, {
-        jsonrpc: '2.0',
-        id: rpcId,
-        result: { content: [{ type: 'text', text: STOP }] },
-      });
-    }
+  private _armRecycleHold(gen: Starter): void {
+    if (gen.recycleHoldTimer) return;
+    const holdMs = Math.min(this._config.setupDeadlineMs, RECYCLE_HOLD_MS);
+    gen.recycleHoldTimer = setTimeout(() => {
+      gen.recycleHoldTimer = undefined;
+      gen.recycleHoldReleased = true;
+      this._feed(gen);
+    }, holdMs);
+    gen.recycleHoldTimer.unref?.();
+  }
+
+  private _clearRecycleHold(gen: Starter): void {
+    if (!gen.recycleHoldTimer) return;
+    clearTimeout(gen.recycleHoldTimer);
+    gen.recycleHoldTimer = undefined;
   }
 
   private _taskIds(): string[] {
@@ -1479,6 +1524,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         return;
       }
       // Its members outlive it (nested background agents are not stopped with their parent).
+      this._clearRecycleHold(owner);
       this._gens.delete(owner.token);
       const planned = owner.stopping && this._empty(owner);
       if (
@@ -1523,28 +1569,56 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
   }
 
   /** A spawn that never started: its line goes out again. */
-  private _unstarted(spawned: Starter | Spare, by: Starter): void {
+  private _unstarted(spawned: Starter | Spare): void {
     spawned.toolUseId = undefined;
+    spawned.issued = false;
     if ('kind' in spawned) {
-      // A dispatcher the root could not start: ask again.
-      if (!this._closed && this._gens.has(spawned.token))
-        by.lines.push(`${IN_SESSION_AGENTS.dispatch} ${spawned.token}`);
+      // A dispatcher the root could not start: release any held stopping dispatcher so it frees a
+      // subagent slot instead of deadlocking, then wait for a freed slot when tasks are live.
+      for (const gen of this._gens.values()) {
+        if (gen !== spawned && gen.stopping) {
+          gen.recycleHoldReleased = true;
+          this._clearRecycleHold(gen);
+          this._feed(gen);
+        }
+      }
+      if (!this._closed && this._gens.has(spawned.token)) {
+        const hasSlotFreeingTask =
+          [...this._spares.values()].some((s) => !!s.taskId && !s.done && !s.orphan) ||
+          [...this._gens.values()].some((g) => this._isRunning(g) && g.stopping);
+        if (hasSlotFreeingTask) {
+          if (!this._awaitingSlot.includes(spawned)) this._awaitingSlot.unshift(spawned);
+        } else {
+          const root = this._reissue(spawned);
+          if (root) this._feed(root);
+        }
+      }
       return;
     }
-    spawned.issued = false;
     if (!this._awaitingSlot.includes(spawned)) this._awaitingSlot.push(spawned);
     // A reserved decision does not wait for a slot: it fans out like any other.
     if (spawned.member && !spawned.member.deliveredAt && !spawned.direct)
       this._fallback(spawned.member);
   }
 
-  private _reissue(spare: Spare): void {
-    const gen = this._genFor(spare.name);
-    if (this._closed || !gen || gen.stopping || spare.done) return;
-    spare.gen = gen;
-    spare.issued = false;
-    const line = `${IN_SESSION_AGENTS.member} ${spare.token}`;
+  private _reissue(spawned: Starter | Spare): Starter | undefined {
+    if (this._closed) return undefined;
+    if ('kind' in spawned) {
+      const root = spawned.root;
+      if (!root || root.ended || !this._gens.has(spawned.token) || spawned.ended || spawned.taskId)
+        return undefined;
+      spawned.issued = false;
+      const line = `${IN_SESSION_AGENTS.dispatch} ${spawned.token}`;
+      if (!root.lines.includes(line)) root.lines.push(line);
+      return root;
+    }
+    const gen = this._genFor(spawned.name);
+    if (!gen || gen.stopping || spawned.done || spawned.retired) return undefined;
+    spawned.gen = gen;
+    spawned.issued = false;
+    const line = `${IN_SESSION_AGENTS.member} ${spawned.token}`;
     if (!gen.lines.includes(line)) gen.lines.push(line);
+    return gen;
   }
 
   private _lost(spare: Spare, status: string): void {
@@ -1566,7 +1640,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     this._spares.delete(spare.token);
     const member = spare.member;
     if (!member || member.settled) {
-      this._endIfEmpty(spare.gen);
+      this._feed(spare.gen);
       return;
     }
     if (member.withdrawn)
@@ -1590,7 +1664,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
           member.admissionId,
         ),
       );
-    this._endIfEmpty(spare.gen);
+    this._feed(spare.gen);
   }
 
   /**
