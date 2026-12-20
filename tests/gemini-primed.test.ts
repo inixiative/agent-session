@@ -58,6 +58,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
   const closedSessions: string[] = [];
   const cancelledSessions: string[] = [];
   const permissionReplies: unknown[] = [];
+  const appliedEfforts = new Map<string, string>();
   let sessionNewAttempts = 0;
   let sessionSeq = 0;
   let promptSeq = 0;
@@ -166,6 +167,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
             const effort = opts.initialEffort ?? 'high';
             currentModels.set(sid, model);
             currentEfforts.set(sid, effort);
+            appliedEfforts.set(sid, effort);
             if (opts.omitConfigOptionsOnNew) {
               return reply({ sessionId: sid, models: { currentModelId: model } });
             }
@@ -190,6 +192,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
             currentModels.set(sid, opts.keepWrongModel ?? value);
           } else if (configId === 'thought_level') {
             currentEfforts.set(sid, value);
+            appliedEfforts.set(sid, value);
           }
           if (opts.omitConfigOptionsOnSet) return reply({});
           return reply({ configOptions: buildConfigOptions(sid) });
@@ -341,6 +344,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
     closedSessions,
     cancelledSessions,
     permissionReplies,
+    appliedEfforts,
   };
 }
 
@@ -883,5 +887,147 @@ describe('GeminiPrimedSessions', () => {
     await expect(queued).rejects.toMatchObject({ reason: 'closed', dispatch: 'not-dispatched' });
     await firstSettled;
     await closePromise;
+  });
+
+  test('multiplexes per-decision model/effort overrides on one warm process and isolates env when inheritEnv is false', async () => {
+    const cwd = makeTempDir();
+    expect(() => new GeminiPrimedSessions({ cwd, model: '   ' })).toThrow('non-empty model');
+    expect(
+      () => new GeminiPrimedSessions({ cwd, model: 'gemini-4-hydrogen', effort: ' ' }),
+    ).toThrow('non-empty effort');
+
+    const srv = acpServer();
+    const envKey = '__AS_GEMINI_ISOLATE_SECRET__';
+    process.env[envKey] = 'top-secret';
+    try {
+      const sessions = new GeminiPrimedSessions({
+        cwd,
+        inheritEnv: false,
+        env: { PATH: '/usr/bin', HOME: '/tmp/profile', GEMINI_API_KEY: 'must-strip' },
+        spawn: srv.spawn,
+      });
+      cleanup.push(() => sessions.close());
+
+      await expect(
+        sessions.decide({ key: 'k0', instructions: 'i' }, { input: 'no-model' }),
+      ).rejects.toMatchObject({ reason: 'admission', dispatch: 'not-dispatched' });
+      await expect(
+        sessions.decide(
+          { key: 'k0', instructions: 'i' },
+          { input: 'blank-effort', model: 'gemini-4-hydrogen', effort: '  ' },
+        ),
+      ).rejects.toMatchObject({ reason: 'admission', dispatch: 'not-dispatched' });
+      expect(srv.argvs).toHaveLength(0);
+
+      const r1 = await sessions.decide(
+        { key: 'k1', instructions: 'i' },
+        { input: 'one', model: 'gemini-4-hydrogen', effort: 'low' },
+      );
+      const r1Warm = await sessions.decide(
+        { key: 'k1', instructions: 'i' },
+        { input: 'one-again', model: 'gemini-4-hydrogen', effort: 'low' },
+      );
+      const r2 = await sessions.decide(
+        { key: 'k1', instructions: 'i' },
+        { input: 'two', model: 'gemini-4-neon', effort: 'medium' },
+      );
+      const r1Alternated = await sessions.decide(
+        { key: 'k1', instructions: 'i' },
+        { input: 'three', model: 'gemini-4-hydrogen', effort: 'low' },
+      );
+
+      expect(r1.model).toBe('gemini-4-hydrogen');
+      expect(r1.prime).toBe('cold');
+      expect(r1Warm.prime).toBe('warm');
+      expect(r2.model).toBe('gemini-4-neon');
+      expect(r2.prime).toBe('cold');
+      expect(r1Alternated.prime).toBe('warm');
+      expect(sessions.isPrimed({ key: 'k1', instructions: 'i' }, 'gemini-4-hydrogen')).toBe(true);
+      expect(sessions.isPrimed({ key: 'k1', instructions: 'i' }, 'gemini-4-neon')).toBe(true);
+      expect(sessions.isPrimed({ key: 'k1', instructions: 'i' })).toBe(true);
+      expect(sessions.isPrimed({ key: 'k1', instructions: 'i' }, '   ')).toBe(false);
+      expect(sessions.isPrimed({ key: 'k1', instructions: 'i' }, 'gemini-4-carbon')).toBe(false);
+      expect(srv.appliedEfforts.get(r1.threadId ?? '')).toBe('low');
+      expect(srv.appliedEfforts.get(r2.threadId ?? '')).toBe('medium');
+      expect(srv.argvs).toHaveLength(1);
+      expect(srv.envs[0]).toEqual({
+        PATH: '/usr/bin',
+        HOME: '/tmp/profile',
+        AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+      });
+
+      // Failed decisions never record a phantom key, evict healthy keys, or wipe an existing key's models.
+      const events: PrimedEvent[] = [];
+      const capSrv = acpServer({ acceptedModels: ['gemini-4-hydrogen', 'gemini-4-neon'] });
+      const capped = new GeminiPrimedSessions({
+        cwd: makeTempDir(),
+        maxSessions: 1,
+        spawn: capSrv.spawn,
+        onEvent: (e) => events.push(e),
+      });
+      cleanup.push(() => capped.close());
+      const specA = { key: 'a', instructions: 'v1' };
+      const specAV2 = { key: 'a', instructions: 'v2' };
+      const specB = { key: 'b', instructions: 'b' };
+      await expect(capped.prime(specA)).rejects.toMatchObject({ reason: 'admission' });
+      await capped.prime(specA, 'gemini-4-hydrogen');
+      expect(capped.isPrimed(specA, 'gemini-4-hydrogen')).toBe(true);
+      await expect(capped.decide(specB, { input: 'hi', model: 'bad-model' })).rejects.toMatchObject(
+        { reason: 'model-missing', dispatch: 'not-dispatched' },
+      );
+      expect(capped.isPrimed(specB)).toBe(false);
+      expect(capped.isPrimed(specA, 'gemini-4-hydrogen')).toBe(true);
+      expect(events.filter((e) => e.type === 'evicted')).toHaveLength(0);
+      await expect(
+        capped.decide(specAV2, { input: 'hi', model: 'bad-model' }),
+      ).rejects.toMatchObject({ reason: 'model-missing', dispatch: 'not-dispatched' });
+      await expect(
+        capped.decide(specB, {
+          input: 'hi',
+          model: 'gemini-4-hydrogen',
+          onAdmission: () => {
+            throw new Error('budget');
+          },
+        }),
+      ).rejects.toMatchObject({ reason: 'admission', dispatch: 'not-dispatched' });
+      await expect(
+        capped.decide(specAV2, {
+          input: 'hi',
+          model: 'gemini-4-hydrogen',
+          onAdmission: () => {
+            throw new Error('budget');
+          },
+        }),
+      ).rejects.toMatchObject({ reason: 'admission', dispatch: 'not-dispatched' });
+      expect(capped.isPrimed(specA, 'gemini-4-hydrogen')).toBe(true);
+      expect(capped.isPrimed(specB, 'gemini-4-hydrogen')).toBe(false);
+      expect(capped.isPrimed(specAV2, 'gemini-4-hydrogen')).toBe(false);
+      expect(events.filter((e) => e.type === 'evicted')).toHaveLength(0);
+
+      const srvDefaults = acpServer();
+      const withDefaults = new GeminiPrimedSessions({
+        cwd: makeTempDir(),
+        model: 'gemini-4-hydrogen',
+        effort: 'low',
+        spawn: srvDefaults.spawn,
+      });
+      cleanup.push(() => withDefaults.close());
+      await expect(
+        withDefaults.decide({ key: 'd', instructions: 'i' }, { input: 'blank', model: '   ' }),
+      ).rejects.toMatchObject({ reason: 'admission', dispatch: 'not-dispatched' });
+      const d1 = await withDefaults.decide(
+        { key: 'd', instructions: 'i' },
+        { input: 'override', model: 'gemini-4-neon', effort: 'medium' },
+      );
+      expect(withDefaults.isPrimed({ key: 'd', instructions: 'i' })).toBe(false);
+      expect(withDefaults.isPrimed({ key: 'd', instructions: 'i' }, '   ')).toBe(false);
+      const d2 = await withDefaults.decide({ key: 'd', instructions: 'i' }, { input: 'fallback' });
+      expect(d1.model).toBe('gemini-4-neon');
+      expect(srvDefaults.appliedEfforts.get(d1.threadId ?? '')).toBe('medium');
+      expect(d2.model).toBe('gemini-4-hydrogen');
+      expect(srvDefaults.appliedEfforts.get(d2.threadId ?? '')).toBe('low');
+    } finally {
+      delete process.env[envKey];
+    }
   });
 });

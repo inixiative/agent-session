@@ -42,6 +42,14 @@ describe('process-env helpers', () => {
       expect(result.__AS_STRIP_PASS__).toBe('inherited');
       expect(result.__AS_STRIP_OVERRIDE__).toBe('ok');
       expect(result.DISABLE_AUTOUPDATER).toBe('1');
+
+      const isolated = buildStrippedEnv(
+        { HOME: '/tmp/isolated', __AS_STRIP_EXACT__: 'still-stripped' },
+        ['__AS_STRIP_EXACT__'],
+        { DISABLE_AUTOUPDATER: '1' },
+        false,
+      );
+      expect(isolated).toEqual({ HOME: '/tmp/isolated', DISABLE_AUTOUPDATER: '1' });
     } finally {
       delete env.__AS_STRIP_KEEP__;
       delete env.__AS_STRIP_PASS__;

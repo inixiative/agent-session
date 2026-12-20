@@ -90,7 +90,11 @@ export {
   codexPermissions,
 } from './codex-session';
 export { codexTokens } from './codex-usage';
-export { type GeminiPrimedConfig, GeminiPrimedSessions } from './gemini-primed';
+export {
+  type GeminiDecisionRequest,
+  type GeminiPrimedConfig,
+  GeminiPrimedSessions,
+} from './gemini-primed';
 // The provider-agnostic interface + event taxonomy.
 export * from './harness-session';
 export {

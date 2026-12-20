@@ -100,7 +100,8 @@ const BASE_BACKOFF_MS = 500;
 export interface GeminiPrimedConfig {
   /** Path to the `agy` binary. Default `"agy"`. */
   bin?: string;
-  model: string;
+  /** Default model id. Omit only when every `decide()` supplies `request.model`. */
+  model?: string;
   effort?: string;
   /** Private, absolute, otherwise empty working directory outside any git checkout. */
   cwd: string;
@@ -112,8 +113,10 @@ export interface GeminiPrimedConfig {
   geminiDir?: string;
   /** Base instructions written into the private `text-only` agent body. */
   baseInstructions?: string;
-  /** Merged over `process.env` (e.g. isolated `HOME` / `XDG_*` on a sign-in box). */
+  /** Subprocess environment overrides (merged over `process.env` unless `inheritEnv: false`). */
   env?: Record<string, string | undefined>;
+  /** Inherit `process.env` before applying `env` overrides. Default `true`. */
+  inheritEnv?: boolean;
   /** Override subprocess spawn (for tests or container wrapping). */
   spawn?: AcpSpawn;
   /** Concurrent decisions across all keys on this process. Default 16. */
@@ -129,9 +132,17 @@ export interface GeminiPrimedConfig {
   onEvent?: (event: PrimedEvent) => void;
 }
 
+export interface GeminiDecisionRequest extends DecisionRequest {
+  /** Optional per-decision model override. Defaults to `GeminiPrimedConfig.model`. */
+  readonly model?: string;
+  /** Optional per-decision effort override. Defaults to `GeminiPrimedConfig.effort`. */
+  readonly effort?: string;
+}
+
 interface RetainedKey {
   readonly key: string;
   readonly hash: string;
+  readonly models: Set<string>;
   lastUsed: number;
 }
 
@@ -267,6 +278,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
         GeminiPrimedConfig,
         | 'billing'
         | 'baseInstructions'
+        | 'inheritEnv'
         | 'maxConcurrent'
         | 'maxSessions'
         | 'timeoutMs'
@@ -292,11 +304,15 @@ export class GeminiPrimedSessions implements PrimedSessions {
     if (!config.cwd?.startsWith('/'))
       throw Error('Primed Gemini sessions require an absolute private working directory');
     assertOutsideGitCheckout(config.cwd);
-    if (!config.model?.trim()) throw Error('Primed Gemini sessions require a model');
+    if (config.model !== undefined && !config.model.trim())
+      throw Error('Primed Gemini sessions require a non-empty model');
+    if (config.effort !== undefined && !config.effort.trim())
+      throw Error('Primed Gemini sessions require a non-empty effort');
     this._config = {
       ...config,
       billing: config.billing ?? 'subscription',
       baseInstructions: (config.baseInstructions ?? DEFAULT_BASE).trim(),
+      inheritEnv: config.inheritEnv ?? true,
       maxConcurrent: config.maxConcurrent ?? 16,
       maxSessions: config.maxSessions ?? 256,
       timeoutMs: config.timeoutMs ?? 30_000,
@@ -329,19 +345,34 @@ export class GeminiPrimedSessions implements PrimedSessions {
   }
 
   /** Record a key's stable spec and ensure the warm ACP process is running. */
-  async prime(spec: PrimeSpec): Promise<void> {
+  async prime(spec: PrimeSpec, model?: string): Promise<void> {
     if (this._closed) throw this._closedError();
+    const resolvedModel = (model ?? this._config.model)?.trim();
+    if (!resolvedModel) {
+      throw new DecisionError(
+        'No model specified for Gemini prime',
+        'admission',
+        'not-dispatched',
+        true,
+      );
+    }
     const t0 = Date.now();
     await this._ensureProcess();
     if (this._closed) throw this._closedError();
-    const { hash } = this._recordKey(spec);
+    const hash = this._recordKey(spec, resolvedModel);
     this._emit({ type: 'primed', key: spec.key, hash, ms: Date.now() - t0 });
   }
 
-  isPrimed(spec: PrimeSpec): boolean {
+  isPrimed(spec: PrimeSpec, model?: string): boolean {
     if (!this._live || this._live.closing || this._live.rpc.closed) return false;
     const entry = this._keys.get(spec.key);
-    return entry !== undefined && entry.hash === primeHash(spec);
+    if (!entry || entry.hash !== primeHash(spec)) return false;
+    if (model !== undefined) {
+      const trimmed = model.trim();
+      return trimmed ? entry.models.has(trimmed) : false;
+    }
+    const defaultModel = this._config.model?.trim();
+    return defaultModel ? entry.models.has(defaultModel) : entry.models.size > 0;
   }
 
   async evict(key: string): Promise<void> {
@@ -350,7 +381,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
     }
   }
 
-  async decide(spec: PrimeSpec, request: DecisionRequest): Promise<DecisionResult> {
+  async decide(spec: PrimeSpec, request: GeminiDecisionRequest): Promise<DecisionResult> {
     if (this._closed) throw this._closedError();
     const admissionId = randomUUID();
     const startMs = Date.now();
@@ -367,6 +398,27 @@ export class GeminiPrimedSessions implements PrimedSessions {
       );
     }
 
+    const model = (request.model ?? this._config.model)?.trim();
+    if (!model) {
+      throw new DecisionError(
+        'No model specified for Gemini decision',
+        'admission',
+        'not-dispatched',
+        true,
+        admissionId,
+      );
+    }
+    if (request.effort !== undefined && !request.effort.trim()) {
+      throw new DecisionError(
+        'No effort specified for Gemini decision override',
+        'admission',
+        'not-dispatched',
+        true,
+        admissionId,
+      );
+    }
+    const effort = (request.effort ?? this._config.effort)?.trim();
+
     const release = await this._slots.acquire(deadline, request.signal);
     const waitMs = Date.now() - startMs;
     let sessionId: string | undefined;
@@ -376,7 +428,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
     try {
       if (this._closed) throw this._closedError(admissionId);
 
-      const { primeState } = this._recordKey(spec);
+      const primeState: 'warm' | 'cold' = this.isPrimed(spec, model) ? 'warm' : 'cold';
 
       const primeT0 = Date.now();
       live = await this._ensureProcess();
@@ -392,9 +444,12 @@ export class GeminiPrimedSessions implements PrimedSessions {
         live,
         sessionId,
         created.raw,
+        model,
+        effort,
         deadline,
         admissionId,
       );
+      if (this._closed) throw this._closedError(admissionId);
       const branchMs = Date.now() - branchT0;
 
       if (request.signal?.aborted) {
@@ -426,6 +481,8 @@ export class GeminiPrimedSessions implements PrimedSessions {
           );
         }
       }
+
+      if (this._closed) throw this._closedError(admissionId);
 
       if (request.signal?.aborted) {
         throw new DecisionError(
@@ -468,6 +525,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
         );
       }
 
+      if (!this._closed) this._recordKey(spec, verifiedModel);
       this._failures = 0;
       this._backoffUntil = 0;
       this._lastStartError = undefined;
@@ -493,7 +551,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
         timing: { waitMs, primeMs, branchMs, turnMs },
       };
     } catch (error) {
-      throw this._classifyError(error, admissionId, dispatched);
+      throw this._classifyError(error, admissionId, dispatched, model);
     } finally {
       if (live && sessionId) {
         live.activeTurns.delete(sessionId);
@@ -538,17 +596,18 @@ export class GeminiPrimedSessions implements PrimedSessions {
     );
   }
 
-  private _recordKey(spec: PrimeSpec): { hash: string; primeState: 'warm' | 'cold' } {
+  private _recordKey(spec: PrimeSpec, model: string): string {
     const hash = primeHash(spec);
     const prev = this._keys.get(spec.key);
-    const processWarm = this._live !== undefined && !this._live.closing && !this._live.rpc.closed;
-    const primeState: 'warm' | 'cold' = prev?.hash === hash && processWarm ? 'warm' : 'cold';
-    if (prev && prev.hash !== hash) {
+    const sameHash = prev?.hash === hash;
+    if (prev && !sameHash) {
       this._emit({ type: 'evicted', key: spec.key, reason: 'reprime' });
     }
-    this._keys.set(spec.key, { key: spec.key, hash, lastUsed: Date.now() });
+    const models = sameHash ? prev.models : new Set<string>();
+    models.add(model);
+    this._keys.set(spec.key, { key: spec.key, hash, models, lastUsed: Date.now() });
     this._enforceCapacity();
-    return { hash, primeState };
+    return hash;
   }
 
   private async _ensureProcess(): Promise<LiveProcess> {
@@ -613,7 +672,12 @@ export class GeminiPrimedSessions implements PrimedSessions {
       cwd: this._config.cwd,
       env: this._config.env,
     });
-    const env = buildStrippedEnv(launch.env, launch.stripEnv ?? []);
+    const env = buildStrippedEnv(
+      launch.env,
+      launch.stripEnv ?? [],
+      undefined,
+      this._config.inheritEnv,
+    );
     const proc = (this._config.spawn ?? defaultAcpSpawn)(launch.command, {
       cwd: this._config.cwd,
       env,
@@ -882,8 +946,13 @@ export class GeminiPrimedSessions implements PrimedSessions {
     }
   }
 
-  private _modelMissingError(detail: string, admissionId: string, cause?: unknown): DecisionError {
-    const missing = new NativeModelMissingError('acp', this._config.model, detail);
+  private _modelMissingError(
+    model: string,
+    detail: string,
+    admissionId: string,
+    cause?: unknown,
+  ): DecisionError {
+    const missing = new NativeModelMissingError('acp', model, detail);
     return new DecisionError(
       missing.message,
       'model-missing',
@@ -898,6 +967,8 @@ export class GeminiPrimedSessions implements PrimedSessions {
     live: LiveProcess,
     sessionId: string,
     created: Record<string, unknown> | undefined,
+    model: string,
+    effort: string | undefined,
     deadline: number,
     admissionId: string,
   ): Promise<string> {
@@ -911,28 +982,30 @@ export class GeminiPrimedSessions implements PrimedSessions {
     let verifiedModel: string | undefined;
     const modelOpt = findModelOption(configOptions);
     if (modelOpt) {
-      if (modelOpt.currentValue === this._config.model) {
-        verifiedModel = this._config.model;
+      if (modelOpt.currentValue === model) {
+        verifiedModel = model;
       } else {
         try {
           const next = await setAcpConfigOption(
             live.rpc,
             sessionId,
             modelOpt.id,
-            this._config.model,
+            model,
             remainingMsOrThrow(),
           );
           if (!next) {
             throw this._modelMissingError(
-              `ACP set_config_option did not return configOptions to verify ${this._config.model}`,
+              model,
+              `ACP set_config_option did not return configOptions to verify ${model}`,
               admissionId,
             );
           }
           configOptions = next;
           const verifiedOpt = findModelOption(configOptions);
-          if (!verifiedOpt || verifiedOpt.currentValue !== this._config.model) {
+          if (!verifiedOpt || verifiedOpt.currentValue !== model) {
             throw this._modelMissingError(
-              `ACP kept model ${String(verifiedOpt?.currentValue)} instead of ${this._config.model}`,
+              model,
+              `ACP kept model ${String(verifiedOpt?.currentValue)} instead of ${model}`,
               admissionId,
             );
           }
@@ -941,6 +1014,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
           if (error instanceof DecisionError) throw error;
           if (isMissingModelError(error, true)) {
             throw this._modelMissingError(
+              model,
               error instanceof Error ? error.message : String(error),
               admissionId,
             );
@@ -951,21 +1025,21 @@ export class GeminiPrimedSessions implements PrimedSessions {
     } else {
       const models = object(created?.models);
       const currentModelId = str(models?.currentModelId);
-      if (currentModelId === this._config.model) {
+      if (currentModelId === model) {
         verifiedModel = currentModelId;
       } else {
         try {
           const setReply = object(
             await live.rpc.request(
               'session/set_model',
-              { sessionId, modelId: this._config.model },
+              { sessionId, modelId: model },
               remainingMsOrThrow(),
             ),
           );
           if (Array.isArray(setReply?.configOptions)) {
             configOptions = parseConfigOptions(setReply.configOptions);
             const verifiedOpt = findModelOption(configOptions);
-            if (verifiedOpt?.currentValue === this._config.model) {
+            if (verifiedOpt?.currentValue === model) {
               verifiedModel = verifiedOpt.currentValue;
             }
           } else {
@@ -973,11 +1047,12 @@ export class GeminiPrimedSessions implements PrimedSessions {
               str(setReply?.modelId) ??
               str(setReply?.currentModelId) ??
               str(object(setReply?.models)?.currentModelId);
-            if (confirmed === this._config.model) verifiedModel = confirmed;
+            if (confirmed === model) verifiedModel = confirmed;
           }
           if (!verifiedModel) {
             throw this._modelMissingError(
-              `ACP session/set_model did not confirm active model ${this._config.model}`,
+              model,
+              `ACP session/set_model did not confirm active model ${model}`,
               admissionId,
             );
           }
@@ -985,6 +1060,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
           if (error instanceof DecisionError) throw error;
           if (isMissingModelError(error, true)) {
             throw this._modelMissingError(
+              model,
               error instanceof Error ? error.message : String(error),
               admissionId,
             );
@@ -995,30 +1071,24 @@ export class GeminiPrimedSessions implements PrimedSessions {
     }
 
     if (!verifiedModel) {
-      throw this._modelMissingError(
-        `Could not verify active model ${this._config.model}`,
-        admissionId,
-      );
+      throw this._modelMissingError(model, `Could not verify active model ${model}`, admissionId);
     }
 
-    if (this._config.effort) {
+    if (effort) {
       const effortOpt = findEffortOption(configOptions);
       if (!effortOpt) {
         throw new DecisionError(
-          `ACP session advertises no effort option for requested effort ${this._config.effort}`,
+          `ACP session advertises no effort option for requested effort ${effort}`,
           'prime-failed',
           'not-dispatched',
           true,
           admissionId,
         );
       }
-      if (effortOpt.currentValue !== this._config.effort) {
-        if (
-          effortOpt.options?.length &&
-          !effortOpt.options.some((c) => c.value === this._config.effort)
-        ) {
+      if (effortOpt.currentValue !== effort) {
+        if (effortOpt.options?.length && !effortOpt.options.some((c) => c.value === effort)) {
           throw new DecisionError(
-            `ACP effort ${this._config.effort} is not supported for ${this._config.model}`,
+            `ACP effort ${effort} is not supported for ${model}`,
             'prime-failed',
             'not-dispatched',
             true,
@@ -1030,12 +1100,12 @@ export class GeminiPrimedSessions implements PrimedSessions {
             live.rpc,
             sessionId,
             effortOpt.id,
-            this._config.effort,
+            effort,
             remainingMsOrThrow(),
           );
           if (!next) {
             throw new DecisionError(
-              `ACP set_config_option did not return configOptions to verify effort ${this._config.effort}`,
+              `ACP set_config_option did not return configOptions to verify effort ${effort}`,
               'prime-failed',
               'not-dispatched',
               true,
@@ -1044,9 +1114,9 @@ export class GeminiPrimedSessions implements PrimedSessions {
           }
           configOptions = next;
           const verifiedEffort = findEffortOption(configOptions);
-          if (!verifiedEffort || verifiedEffort.currentValue !== this._config.effort) {
+          if (!verifiedEffort || verifiedEffort.currentValue !== effort) {
             throw new DecisionError(
-              `ACP kept effort ${String(verifiedEffort?.currentValue)} instead of ${this._config.effort}`,
+              `ACP kept effort ${String(verifiedEffort?.currentValue)} instead of ${effort}`,
               'prime-failed',
               'not-dispatched',
               true,
@@ -1056,7 +1126,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
         } catch (error) {
           if (error instanceof DecisionError) throw error;
           throw new DecisionError(
-            `Failed to apply effort ${this._config.effort}: ${error instanceof Error ? error.message : String(error)}`,
+            `Failed to apply effort ${effort}: ${error instanceof Error ? error.message : String(error)}`,
             'prime-failed',
             'not-dispatched',
             true,
@@ -1336,7 +1406,12 @@ export class GeminiPrimedSessions implements PrimedSessions {
     void this._recycleProcess(live, `violation:${detail}`);
   }
 
-  private _classifyError(error: unknown, admissionId: string, dispatched: boolean): DecisionError {
+  private _classifyError(
+    error: unknown,
+    admissionId: string,
+    dispatched: boolean,
+    model: string,
+  ): DecisionError {
     if (error instanceof DecisionError) {
       if (error.admissionId) return error;
       return new DecisionError(
@@ -1371,6 +1446,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
     }
     if (isMissingModelError(error)) {
       return this._modelMissingError(
+        model,
         error instanceof Error ? error.message : String(error),
         admissionId,
       );

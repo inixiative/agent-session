@@ -17,16 +17,17 @@ export function inheritedProcessEnv(
 }
 
 /**
- * Merge inherited process env with caller overrides and transport-forced entries, dropping
- * `undefined` entries and any competing env keys matched by `stripEnv`.
+ * Merge optional inherited process env with caller overrides and transport-forced entries,
+ * dropping `undefined` entries and any competing env keys matched by `stripEnv`.
  */
 export function buildStrippedEnv(
   override: Record<string, string | undefined> | undefined,
   stripEnv: readonly (string | RegExp)[],
   forced?: Record<string, string | undefined>,
+  inheritEnv = true,
 ): Record<string, string> {
   const merged: Record<string, string | undefined> = {
-    ...inheritedProcessEnv(),
+    ...(inheritEnv ? inheritedProcessEnv() : {}),
     ...override,
     ...forced,
   };
