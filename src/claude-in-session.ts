@@ -124,9 +124,8 @@ const SETUP = (tokens: readonly string[]) =>
   `The descriptions: ${tokens.map((t) => `"${t}"`).join(', ')}. ` +
   'Then reply with exactly READY and nothing else. Do not mention this setup later; the agents run for Foundry, not for you.';
 
-// Every agent in the session reads this beside each of the three types: "Never start it yourself"
-// made builders and dispatchers end without starting what `next` named them (2026-12-20).
-const INTERNAL_AGENT =
+// why: builders and dispatchers read it too; "Never start it yourself" made them end without starting their lines.
+const INTERNAL_AGENT_DESCRIPTION =
   'Foundry internal. Start it only when Foundry names it to you: in an internal Foundry setup message, ' +
   `or in a line that ${NEXT} returned to you.`;
 
@@ -393,24 +392,24 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       permissionMode: 'bypassPermissions',
       omitClaudeMd: true,
     };
-    // Every agent in the session sees these types listed; the hook refuses a start Foundry did not ask for.
+    // The main model and every builder and dispatcher see these types listed; the hook refuses a start Foundry did not ask for.
     this.agents = {
       [IN_SESSION_AGENTS.root]: {
-        description: INTERNAL_AGENT,
+        description: INTERNAL_AGENT_DESCRIPTION,
         prompt: 'Foundry internal agent. Your task arrives as your first message.',
         tools: ['Agent', NEXT],
         background: true,
         ...common,
       },
       [IN_SESSION_AGENTS.dispatch]: {
-        description: INTERNAL_AGENT,
+        description: INTERNAL_AGENT_DESCRIPTION,
         prompt: 'Foundry internal agent. Your task arrives as your first message.',
         tools: ['Agent', NEXT],
         background: true,
         ...common,
       },
       [IN_SESSION_AGENTS.member]: {
-        description: INTERNAL_AGENT,
+        description: INTERNAL_AGENT_DESCRIPTION,
         prompt: "You are one of Foundry's Wardens. Your task arrives as your first message.",
         tools: [MOMENT, ANSWER],
         ...common,
@@ -1022,8 +1021,8 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     });
   }
 
-  /** Setup starts, or starts over: a `ready()` that already waits is answered by this setup. */
-  private _setupStarting(): void {
+  /** Marks setup starting, the first time or again: a `ready()` already waiting resolves when this setup is ready. */
+  private _markSetupStarting(): void {
     if (this._setup.status !== 'starting') this._resetReady();
     this._setup = this._setupStatus('starting', Date.now());
     this._publishSetup('starting');
@@ -1032,7 +1031,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
   /** The setup turn: the main model starts the root, which then serves everything else. */
   private _startSetup(): void {
     if (this._closed || this._detached || !this._host) return;
-    this._setupStarting();
+    this._markSetupStarting();
     const builders = Math.min(this._config.builders, this._config.dispatchers);
     this._roots = Array.from({ length: builders }, () => this._newRoot());
     this._current = [];
@@ -1099,7 +1098,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       this._gens.delete(gen.token);
     }
     this._roots[at] = this._newRoot();
-    this._setupStarting();
+    this._markSetupStarting();
     for (let slice = 0; slice < this._current.length; slice++) {
       const current = this._current[slice];
       if (current && lost.has(current)) this._newGeneration(slice);

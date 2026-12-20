@@ -241,7 +241,7 @@ for cold `agy` spawns.
 const decisions = new ClaudeInSessionDecisions({ model: "claude-haiku-5-5", effort: "low" });
 const session = new ClaudeCodeSession({ model: "claude-opus-5-5", cwd, toolGate: true });
 session.extend(decisions); // before start(): agents, an SDK MCP server, a PreToolUse claim
-await session.start();     // one internal setup turn starts the root agent
+await session.start();     // one internal setup turn starts the builders
 decisions.prestart(threadId, roles.map((spec) => ({ spec, standby })));
 await decisions.ready();
 const result = await decisions.decide(spec, { input, standby });

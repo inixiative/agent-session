@@ -1291,7 +1291,7 @@ describe('ClaudeInSessionDecisions', () => {
     expect(cli.results).toEqual(['READY']);
   });
 
-  test('ready() called before a builder ends resolves when the rebuilt setup is ready', async () => {
+  test('ready() called before a builder ends resolves once setup is ready again after the rebuild', async () => {
     let release = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
