@@ -7,6 +7,7 @@
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { inheritedProcessEnv } from './process-env';
 import { PROFILE_VARIABLE } from './profile-variable';
 
 type TokenRuntime = keyof typeof PROFILE_VARIABLE;
@@ -133,7 +134,7 @@ function signInCommand(runtime: SignInRuntime, deviceAuth?: boolean) {
 
 function fetchSignInEnvironmentOrThrow(runtime: SignInRuntime, options: SignInOptions) {
   const { profileDirectory } = options;
-  const source = options.env ?? process.env;
+  const source = options.env ?? inheritedProcessEnv();
   if (runtime === 'agy') {
     const directory = lstatSync(profileDirectory);
     if (

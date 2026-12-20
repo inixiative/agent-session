@@ -2,7 +2,7 @@
 // Used where a caller multiplexes many threads over one native process
 // (Codex app-server) or makes short control reads (limit polls).
 
-import type { PipedSubprocess } from './codex-session';
+import type { PipedSubprocess } from './harness-session';
 
 export class JsonRpcError extends Error {
   constructor(

@@ -51,7 +51,6 @@ import {
   type AcpConfigOption,
   type AcpServerCapabilities,
   acpTokens,
-  buildStrippedEnv,
   CLIENT_INFO,
   defaultAcpSpawn,
   findEffortOption,
@@ -68,8 +67,11 @@ import {
   str,
 } from './acp-protocol';
 import { type AcpSpawn, agyAcpLaunch } from './acp-session';
-import type { PipedSubprocess } from './codex-session';
-import { NativeModelMissingError, type SessionTokens } from './harness-session';
+import {
+  NativeModelMissingError,
+  type PipedSubprocess,
+  type SessionTokens,
+} from './harness-session';
 import { JsonRpcClosedError, JsonRpcConnection, JsonRpcTimeoutError } from './json-rpc';
 import type { LimitSnapshot } from './limits';
 import {
@@ -85,6 +87,7 @@ import {
   primeHash,
   Slots,
 } from './primed';
+import { buildStrippedEnv } from './process-env';
 
 const DEFAULT_BASE =
   'You are a text-only decision function. Use only the supplied instructions and context. ' +

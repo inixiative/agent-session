@@ -49,7 +49,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PipedSubprocess } from './claude-code-session';
+import type { PipedSubprocess } from './harness-session';
 import { claudeRateLimitSnapshot, type LimitSnapshot, mergeLimits } from './limits';
 import {
   DecisionError,
@@ -60,6 +60,7 @@ import {
   type PrimedSnapshot,
   type PrimeSpec,
 } from './primed';
+import { buildStrippedEnv } from './process-env';
 
 /** How long a decision reserved on a spare still starting waits for it before fanning out. */
 const RESERVE_START_MS = 2_000;
@@ -981,16 +982,11 @@ export class ClaudeSubagentSessions implements PrimedSessions {
       String(2 * this._config.maxMembers + 4),
       '--forward-subagent-text',
     ];
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      ...this._config.env,
+    const env = buildStrippedEnv(this._config.env, ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'], {
       DISABLE_AUTOUPDATER: '1',
       // A pre-started member holds its moment call until the thread's next trigger.
       MCP_TOOL_TIMEOUT: String(24 * 60 * 60_000),
-    };
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-    for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+    });
     const t0 = performance.now();
     const proc = this._config.spawn
       ? this._config.spawn(argv, { cwd: this._config.cwd, env })

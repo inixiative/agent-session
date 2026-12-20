@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { ClaudeCodeSession, type PipedSubprocess } from '../src/claude-code-session';
-import type { SessionEvent } from '../src/harness-session';
+import { ClaudeCodeSession } from '../src/claude-code-session';
+import type { PipedSubprocess, SessionEvent } from '../src/harness-session';
 import { TRANSPORTS } from '../src/transport';
 
 // Replays real claude 2.1.316 steer runs (fixtures/claude-steer/README.md) through a fake process:

@@ -10,11 +10,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  ClaudeCodeSession,
-  type PipedSubprocess,
-  sweepOrphanedBaseContexts,
-} from '../src/claude-code-session';
+import { ClaudeCodeSession, sweepOrphanedBaseContexts } from '../src/claude-code-session';
+import type { PipedSubprocess } from '../src/harness-session';
 import {
   NativeBindingMissingError,
   NativeModelMissingError,

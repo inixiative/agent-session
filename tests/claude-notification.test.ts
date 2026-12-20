@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { ClaudeCodeSession, type PipedSubprocess } from '../src/claude-code-session';
+import { ClaudeCodeSession } from '../src/claude-code-session';
+import type { PipedSubprocess } from '../src/harness-session';
 
 // Replays a real claude 2.1.326 run (fixtures/claude-notification/README.md) through a fake
 // process: the frames before `prompt-2-written` answer the first message, the rest the second,

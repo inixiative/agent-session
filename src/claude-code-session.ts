@@ -1,13 +1,14 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addSessionTokens } from './harness-session';
+import { addSessionTokens, type PipedSubprocess } from './harness-session';
 import {
   claudeRateLimitSnapshot,
   claudeUsageSnapshot,
   type LimitSnapshot,
   mergeLimits,
 } from './limits';
+import { buildStrippedEnv } from './process-env';
 import { retainEvidence } from './retained-evidence';
 import { mcpToolParts, ToolGates } from './tool-gate';
 import { TRANSPORTS } from './transport';
@@ -276,35 +277,6 @@ const addTokens = addSessionTokens;
 // ---------------------------------------------------------------------------
 // Session
 // ---------------------------------------------------------------------------
-
-/**
- * Concrete types for Bun.spawn with all pipes — also the shape tests mock. The optional members are
- * a keeper-held process's (`spawnThroughKeeper`, `attachKeeper`): one that can outlive this daemon.
- */
-export interface PipedSubprocess {
-  stdin: {
-    write(data: string): void;
-    flush(): void;
-    end(): void;
-    /** Resolves once every write so far reached the CLI's pipe. */
-    drained?(): Promise<void>;
-  };
-  stdout: ReadableStream<Uint8Array>;
-  stderr: ReadableStream<Uint8Array>;
-  exited: Promise<number>;
-  readonly pid?: number | undefined;
-  /** Settles the spawn; a rejection is a failed start. */
-  readonly ready?: Promise<void>;
-  /** True once detach began: the streams end without the CLI having exited. */
-  readonly detached?: boolean;
-  /** Leave the CLI running with no daemon attached; returns the last frame handed out. */
-  detach?(options: { readonly orphanDeadlineMs: number }): Promise<{ readonly offset: number }>;
-  /** Forward frames numbered above `after`, then live (a reattached process starts held). */
-  release?(after: number): void;
-  /** Settles once the frames spooled while detached are handed out. */
-  replayed?(): Promise<void>;
-  kill(): void;
-}
 
 /** Version of `ClaudeSessionSnapshot`; a shape change bumps it and `fromSnapshot` refuses others. */
 export const CLAUDE_SESSION_SNAPSHOT_VERSION = 1;
@@ -817,15 +789,11 @@ export class ClaudeCodeSession implements HarnessSession {
     const args = this._buildSpawnArgs();
 
     // Strip API key env vars — CLI uses subscription auth
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      ...this._env,
-      ...this._extension?.env,
-      DISABLE_AUTOUPDATER: '1',
-    };
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-    for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+    const env = buildStrippedEnv(
+      { ...this._env, ...this._extension?.env },
+      ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+      { DISABLE_AUTOUPDATER: '1' },
+    );
 
     try {
       if (this._spawn) {

@@ -55,7 +55,6 @@ export {
   type ClaudeSessionExtension,
   type ClaudeSessionHost,
   type ClaudeSessionSnapshot,
-  type PipedSubprocess,
   sweepOrphanedBaseContexts,
 } from './claude-code-session';
 export {
@@ -89,7 +88,6 @@ export {
   type CodexSessionConfig,
   type CodexSpawn,
   codexPermissions,
-  type HostPermissionMode,
 } from './codex-session';
 export { codexTokens } from './codex-usage';
 export { type GeminiPrimedConfig, GeminiPrimedSessions } from './gemini-primed';

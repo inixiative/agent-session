@@ -1,4 +1,4 @@
-import type { PipedSubprocess } from '../../src/claude-code-session';
+import type { PipedSubprocess } from '../../src/harness-session';
 
 /** A scriptable stdio process: each stdin JSON line is handed to `onMessage`. */
 export function fakeProcess(onMessage: (message: any, io: FakeIo) => void = () => {}) {

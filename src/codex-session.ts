@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { PipedSubprocess } from './claude-code-session';
 import { codexTokenCounts } from './codex-usage';
 import { codexLimitSnapshot, type LimitSnapshot, mergeLimits } from './limits';
+import { buildStrippedEnv } from './process-env';
 import { retainEvidence } from './retained-evidence';
 import { ToolGates } from './tool-gate';
 import { TRANSPORTS } from './transport';
@@ -21,7 +21,9 @@ import { TurnState } from './turn-state';
 import type {
   BeforeSendHook,
   HarnessSession,
+  HostPermissionMode,
   NativeInterruptOutcome,
+  PipedSubprocess,
   PushOutcome,
   SessionArtifact,
   SessionEvent,
@@ -36,9 +38,7 @@ import {
   sendableImages,
 } from './harness-session';
 
-// The subprocess shape is the one Claude's sessions take (keeper members included), never a copy.
-export type { PipedSubprocess } from './claude-code-session';
-// Re-export types so importers can stay on one path (mirrors claude-code-session).
+// Re-export shared types so importers can stay on one path (mirrors claude-code-session).
 export type {
   SessionArtifact,
   SessionEvent,
@@ -48,7 +48,6 @@ export type {
 
 export type CodexApprovalPolicy = 'never' | 'on-request' | 'untrusted';
 export type CodexSandbox = 'read-only' | 'workspace-write' | 'danger-full-access';
-export type HostPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
 
 /**
  * The app-server approval policy and sandbox for a host permission mode (Claude's mode ids).
@@ -390,15 +389,10 @@ export class CodexAppServerSession implements HarnessSession {
     if (this._proc) throw new Error('Session already started');
 
     const args = this._buildSpawnArgs();
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      ...this._env,
-      DISABLE_AUTOUPDATER: '1',
-    };
     // Subscription transport: an inherited API key never selects metered billing.
-    delete env.OPENAI_API_KEY;
-    delete env.CODEX_API_KEY;
-    for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+    const env = buildStrippedEnv(this._env, ['OPENAI_API_KEY', 'CODEX_API_KEY'], {
+      DISABLE_AUTOUPDATER: '1',
+    });
 
     if (this._spawn) {
       this._proc = this._spawn([this._bin, ...args], { cwd: this._cwd, env });

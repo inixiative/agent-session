@@ -7,9 +7,9 @@ import {
   ClaudeCodeSession,
   type ClaudeCodeSessionConfig,
   type ClaudeSessionSnapshot,
-  type PipedSubprocess,
   sweepOrphanedBaseContexts,
 } from '../src/claude-code-session';
+import type { PipedSubprocess } from '../src/harness-session';
 import { SessionDetached, SessionReturned, SessionTurnError } from '../src/harness-session';
 import { KEEPER_PROTOCOL } from '../src/keeper/protocol';
 

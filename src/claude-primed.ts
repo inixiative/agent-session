@@ -25,12 +25,13 @@
 // another, and still holds a single idle spare.
 // ---------------------------------------------------------------------------
 
+import { ClaudeCodeSession, type ClaudeCodeSessionConfig } from './claude-code-session';
 import {
-  ClaudeCodeSession,
-  type ClaudeCodeSessionConfig,
+  nativeModelMissing,
   type PipedSubprocess,
-} from './claude-code-session';
-import { nativeModelMissing, type SessionResult, SessionTurnError } from './harness-session';
+  type SessionResult,
+  SessionTurnError,
+} from './harness-session';
 import { fullWindowsResetAt, type LimitSnapshot, mergeLimits } from './limits';
 import {
   awaitPreDispatch,

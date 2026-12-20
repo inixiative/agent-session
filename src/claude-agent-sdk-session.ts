@@ -18,12 +18,8 @@ import { readFileSync } from 'node:fs';
 // (`get_usage`) is not exposed by the SDK Query API and is refused.
 // ---------------------------------------------------------------------------
 
-import {
-  ClaudeCodeSession,
-  type ClaudeCodeSessionConfig,
-  type PipedSubprocess,
-} from './claude-code-session';
-import type { PushOutcome } from './harness-session';
+import { ClaudeCodeSession, type ClaudeCodeSessionConfig } from './claude-code-session';
+import type { PipedSubprocess, PushOutcome } from './harness-session';
 import { TRANSPORTS } from './transport';
 
 /** The subset of the SDK's Query this transport uses. */

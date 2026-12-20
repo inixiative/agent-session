@@ -12,11 +12,11 @@ import {
   type SessionDurabilityProfile,
   spawnMspConnection,
 } from '@muse-code/sdk';
-import type { HostPermissionMode } from './codex-session';
 import {
   addSessionTokens,
   type BeforeSendHook,
   type HarnessSession,
+  type HostPermissionMode,
   NativeBindingMissingError,
   type NativeInterruptOutcome,
   NativeModelMissingError,
@@ -35,6 +35,7 @@ import {
 } from './harness-session';
 import { type LimitSnapshot, mergeLimits, museLimitSnapshot } from './limits';
 import { MUSE_COMPETING_ENV } from './muse-env';
+import { buildStrippedEnv } from './process-env';
 import { retainEvidence } from './retained-evidence';
 import { mcpToolParts, ToolGates } from './tool-gate';
 import { TRANSPORTS } from './transport';
@@ -493,16 +494,8 @@ export class MuseSession implements HarnessSession {
   }
 
   private _childEnv(): Record<string, string> {
-    const merged: Record<string, string | undefined> = {
-      ...process.env,
-      ...this._env,
-      MUSE_NO_AUTO_UPDATE: '1',
-    };
-    const env: Record<string, string> = {};
     // Subscription transport: a metered key or another endpoint never replaces the saved login.
-    for (const [key, value] of Object.entries(merged))
-      if (value !== undefined && !MUSE_COMPETING_ENV.test(key)) env[key] = value;
-    return env;
+    return buildStrippedEnv(this._env, [MUSE_COMPETING_ENV], { MUSE_NO_AUTO_UPDATE: '1' });
   }
 
   private async _launch(): Promise<void> {
@@ -1923,7 +1916,7 @@ export async function spawnMuseHost(launch: MuseLaunch): Promise<MuseHost> {
     command: launch.museBin,
     args: launch.args,
     cwd: launch.cwd,
-    env: launch.env,
+    env: launch.env as NodeJS.ProcessEnv,
     shutdownTimeoutMs: 10_000,
   });
   try {

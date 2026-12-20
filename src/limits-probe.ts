@@ -2,7 +2,8 @@
 // process asks the runtime for its usage, then exits. Account identity is not read.
 
 import { ClaudeCodeSession, type ClaudeCodeSessionConfig } from './claude-code-session';
-import type { CodexSpawn, PipedSubprocess } from './codex-session';
+import type { CodexSpawn } from './codex-session';
+import type { PipedSubprocess } from './harness-session';
 import { JsonRpcConnection } from './json-rpc';
 import {
   codexLimitSnapshot,
@@ -10,6 +11,7 @@ import {
   type LimitRuntime,
   type LimitSnapshot,
 } from './limits';
+import { buildStrippedEnv } from './process-env';
 
 export interface LimitProbeOptions {
   bin?: string;
@@ -25,14 +27,9 @@ export async function probeCodexLimits(
 ): Promise<LimitSnapshot | undefined> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   const argv = [options.bin ?? 'codex', 'app-server', '--listen', 'stdio://'];
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    ...options.env,
+  const env = buildStrippedEnv(options.env, ['OPENAI_API_KEY', 'CODEX_API_KEY'], {
     DISABLE_AUTOUPDATER: '1',
-  };
-  delete env.OPENAI_API_KEY;
-  delete env.CODEX_API_KEY;
-  for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+  });
   const cwd = options.cwd ?? process.cwd();
   const proc = options.spawn
     ? options.spawn(argv, { cwd, env })
@@ -88,8 +85,7 @@ export async function probeGeminiLimits(
 ): Promise<LimitSnapshot | undefined> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   const argv = [options.bin ?? 'agy', 'usage'];
-  const env: Record<string, string | undefined> = { ...process.env, ...options.env };
-  for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
+  const env = buildStrippedEnv(options.env, []);
   const cwd = options.cwd ?? process.cwd();
   let proc: PipedSubprocess | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;

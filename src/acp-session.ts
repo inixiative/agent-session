@@ -7,7 +7,6 @@ import {
   AGY_COMPETING_ENV,
   ANTIGRAVITY_AUTH_URL_PREFIX,
   acpTokens,
-  buildStrippedEnv,
   CLIENT_INFO,
   defaultAcpSpawn,
   extractToolOutput,
@@ -27,14 +26,15 @@ import {
   setAcpConfigOption,
   str,
 } from './acp-protocol';
-import type { HostPermissionMode, PipedSubprocess } from './codex-session';
 import {
   addSessionTokens,
   type BeforeSendHook,
   type HarnessSession,
+  type HostPermissionMode,
   NativeBindingMissingError,
   type NativeInterruptOutcome,
   NativeModelMissingError,
+  type PipedSubprocess,
   type PushOutcome,
   type SessionArtifact,
   type SessionAttempt,
@@ -48,6 +48,7 @@ import {
   type ToolGate,
 } from './harness-session';
 import { JsonRpcConnection, JsonRpcError } from './json-rpc';
+import { buildStrippedEnv } from './process-env';
 import { retainEvidence } from './retained-evidence';
 import { tokenCount } from './token-count';
 import { mcpToolParts, ToolGates } from './tool-gate';

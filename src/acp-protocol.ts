@@ -4,8 +4,7 @@
 // decisions multiplexed over one warm `agy acp --stdio` process).
 // ---------------------------------------------------------------------------
 
-import type { PipedSubprocess } from './codex-session';
-import type { SessionTokens } from './harness-session';
+import type { PipedSubprocess, SessionTokens } from './harness-session';
 import { type JsonRpcConnection, JsonRpcError } from './json-rpc';
 import { tokenCount } from './token-count';
 
@@ -118,26 +117,6 @@ export const object = (value: unknown): Record<string, unknown> | undefined =>
 
 export const str = (value: unknown): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value : undefined;
-
-export function buildStrippedEnv(
-  override: Record<string, string | undefined> | undefined,
-  stripEnv: readonly (string | RegExp)[],
-): Record<string, string | undefined> {
-  const merged: Record<string, string | undefined> = { ...process.env, ...override };
-  const env: Record<string, string | undefined> = {};
-  for (const [key, value] of Object.entries(merged)) {
-    if (value === undefined) continue;
-    let stripped = false;
-    for (const rule of stripEnv) {
-      if (typeof rule === 'string' ? rule === key : rule.test(key)) {
-        stripped = true;
-        break;
-      }
-    }
-    if (!stripped) env[key] = value;
-  }
-  return env;
-}
 
 export function defaultAcpSpawn(
   cmd: readonly string[],

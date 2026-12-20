@@ -594,3 +594,34 @@ export interface HarnessSession {
   /** Full session record for Oracle evaluation. */
   artifact(): SessionArtifact;
 }
+
+/**
+ * Concrete types for Bun.spawn with all pipes — also the shape tests mock. The optional members are
+ * a keeper-held process's (`spawnThroughKeeper`, `attachKeeper`): one that can outlive this daemon.
+ */
+export interface PipedSubprocess {
+  stdin: {
+    write(data: string): void;
+    flush(): void;
+    end(): void;
+    /** Resolves once every write so far reached the CLI's pipe. */
+    drained?(): Promise<void>;
+  };
+  stdout: ReadableStream<Uint8Array>;
+  stderr: ReadableStream<Uint8Array>;
+  exited: Promise<number>;
+  readonly pid?: number | undefined;
+  /** Settles the spawn; a rejection is a failed start. */
+  readonly ready?: Promise<void>;
+  /** True once detach began: the streams end without the CLI having exited. */
+  readonly detached?: boolean;
+  /** Leave the CLI running with no daemon attached; returns the last frame handed out. */
+  detach?(options: { readonly orphanDeadlineMs: number }): Promise<{ readonly offset: number }>;
+  /** Forward frames numbered above `after`, then live (a reattached process starts held). */
+  release?(after: number): void;
+  /** Settles once the frames spooled while detached are handed out. */
+  replayed?(): Promise<void>;
+  kill(): void;
+}
+
+export type HostPermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';

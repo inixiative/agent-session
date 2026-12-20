@@ -30,9 +30,8 @@
 // the turn is interrupted and the process recycled.
 // ---------------------------------------------------------------------------
 
-import type { PipedSubprocess } from './codex-session';
 import { codexTokens } from './codex-usage';
-import { NativeModelMissingError } from './harness-session';
+import { NativeModelMissingError, type PipedSubprocess } from './harness-session';
 import { JsonRpcConnection, JsonRpcError } from './json-rpc';
 import { codexLimitSnapshot, fullWindowsResetAt, type LimitSnapshot, mergeLimits } from './limits';
 import {
@@ -46,6 +45,7 @@ import {
   primeHash,
   Slots,
 } from './primed';
+import { buildStrippedEnv } from './process-env';
 import { tokenCount } from './token-count';
 
 /** Codex features a decision never needs; same surface Foundry disables for `codex exec` decisions. */
@@ -479,16 +479,10 @@ export class CodexPrimedSessions implements PrimedSessions {
       );
   }
 
-  private _env(): Record<string, string | undefined> {
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      ...this._config.env,
+  private _env(): Record<string, string> {
+    return buildStrippedEnv(this._config.env, ['OPENAI_API_KEY', 'CODEX_API_KEY'], {
       DISABLE_AUTOUPDATER: '1',
-    };
-    delete env.OPENAI_API_KEY;
-    delete env.CODEX_API_KEY;
-    for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
-    return env;
+    });
   }
 
   private _process(): Promise<JsonRpcConnection> {
