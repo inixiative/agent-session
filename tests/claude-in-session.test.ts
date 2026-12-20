@@ -858,6 +858,45 @@ describe('ClaudeInSessionDecisions', () => {
     expect([...cli.tasks.values()].some((t) => t.token === 'g1')).toBe(false);
   });
 
+  test('a cap occupied by the root alone yields to the setup deadline and retries after backoff', async () => {
+    let attempts = 0;
+    const behavior: Behavior = {
+      limit: 1,
+      beforeSpawn: (type) => {
+        if (type === 'foundry-dispatch' && ++attempts > 4) return new Promise<void>(() => {});
+      },
+    };
+    const { host } = await setup(behavior, {
+      setupDeadlineMs: 50,
+      failedStartBackoffMs: { initial: 200, max: 400 },
+    });
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    await host.ready(1000);
+    expect(host.setup.status).toBe('degraded');
+    expect(attempts).toBe(1);
+    behavior.limit = 3;
+    expect(await until(() => host.holding().held === 1)).toBe(true);
+    expect(attempts).toBe(2);
+  });
+
+  test('closing a capped host cancels a pending dispatcher retry', async () => {
+    let attempts = 0;
+    const { host } = await setup(
+      {
+        limit: 1,
+        beforeSpawn: (type) => {
+          if (type === 'foundry-dispatch' && ++attempts > 4) return new Promise<void>(() => {});
+        },
+      },
+      { failedStartBackoffMs: { initial: 100, max: 100 } },
+    );
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    await until(() => attempts > 0);
+    await host.close();
+    await tick(150);
+    expect(attempts).toBe(1);
+  });
+
   test('multi-dispatcher recycle under subagent cap stops the old dispatcher immediately without deadlock', async () => {
     const { cli, host, events } = await setup(
       { dispatcherContext: 4_000, limit: 5 },

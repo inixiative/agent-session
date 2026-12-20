@@ -229,6 +229,8 @@ interface Starter {
   stopSent?: boolean;
   recycleHoldReleased?: boolean;
   recycleHoldTimer?: ReturnType<typeof setTimeout>;
+  retryTimer?: ReturnType<typeof setTimeout>;
+  refusals?: number;
 }
 
 interface Member {
@@ -487,7 +489,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         );
     }
     this._spares.clear();
-    for (const gen of this._gens.values()) this._clearRecycleHold(gen);
+    for (const gen of this._gens.values()) this._clearDispatcherTimers(gen);
     this._gens.clear();
     this._roots = [];
     this._current = [];
@@ -946,7 +948,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     // reach the main thread, which may go on without in-session decisions.
     for (const spare of this._spares.values()) this._retire(spare);
     for (const gen of this._gens.values()) {
-      this._clearRecycleHold(gen);
+      this._clearDispatcherTimers(gen);
       gen.stopping = true;
       gen.lines = [];
       this._feed(gen);
@@ -1082,7 +1084,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     const lost = new Set([...this._gens.values()].filter((gen) => gen.root === ended));
     const orphaned = [...this._spares.values()].filter((sp) => !sp.done && lost.has(sp.gen));
     for (const gen of lost) {
-      this._clearRecycleHold(gen);
+      this._clearDispatcherTimers(gen);
       this._gens.delete(gen.token);
     }
     this._roots[at] = this._newRoot();
@@ -1244,6 +1246,12 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       this._feed(gen);
     }, holdMs);
     gen.recycleHoldTimer.unref?.();
+  }
+
+  private _clearDispatcherTimers(gen: Starter): void {
+    clearTimeout(gen.retryTimer);
+    gen.retryTimer = undefined;
+    this._clearRecycleHold(gen);
   }
 
   private _clearRecycleHold(gen: Starter): void {
@@ -1524,7 +1532,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         return;
       }
       // Its members outlive it (nested background agents are not stopped with their parent).
-      this._clearRecycleHold(owner);
+      this._clearDispatcherTimers(owner);
       this._gens.delete(owner.token);
       const planned = owner.stopping && this._empty(owner);
       if (
@@ -1578,7 +1586,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       for (const gen of this._gens.values()) {
         if (gen !== spawned && gen.stopping) {
           gen.recycleHoldReleased = true;
-          this._clearRecycleHold(gen);
+          this._clearDispatcherTimers(gen);
           this._feed(gen);
         }
       }
@@ -1589,8 +1597,16 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         if (hasSlotFreeingTask) {
           if (!this._awaitingSlot.includes(spawned)) this._awaitingSlot.unshift(spawned);
         } else {
-          const root = this._reissue(spawned);
-          if (root) this._feed(root);
+          // No local task can signal capacity. Immediate retries starve the setup deadline.
+          const refusals = spawned.refusals ?? 0;
+          spawned.refusals = refusals + 1;
+          clearTimeout(spawned.retryTimer);
+          spawned.retryTimer = setTimeout(() => {
+            spawned.retryTimer = undefined;
+            const root = this._reissue(spawned);
+            if (root) this._feed(root);
+          }, this._retryDelay(refusals));
+          spawned.retryTimer.unref?.();
         }
       }
       return;
@@ -1679,8 +1695,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     this._failedStarts.set(role, failed);
     failed.count++;
     if (failed.count < FAILED_STARTS_BEFORE_BACKOFF) return;
-    const { initial, max } = this._config.failedStartBackoffMs;
-    const waitMs = Math.min(initial * 2 ** (failed.count - FAILED_STARTS_BEFORE_BACKOFF), max);
+    const waitMs = this._retryDelay(failed.count - FAILED_STARTS_BEFORE_BACKOFF);
     failed.retryAt = Date.now() + waitMs;
     clearTimeout(failed.timer);
     failed.timer = setTimeout(() => {
@@ -1698,6 +1713,11 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       });
       this._checkSetup();
     }
+  }
+
+  private _retryDelay(attempt: number): number {
+    const { initial, max } = this._config.failedStartBackoffMs;
+    return Math.min(initial * 2 ** attempt, max);
   }
 
   private _isDown(role: string): boolean {
