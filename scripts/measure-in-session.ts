@@ -11,15 +11,19 @@
 // Measures setup (to every Warden held), per-call latency of full fan-outs (every Warden at once,
 // all threads together), and resident memory of every process tree involved, idle and with a
 // subagent running in each main thread. Prints numbers only, never prompts or answers.
+
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import {
   ClaudeCodeSession,
   ClaudeInSessionDecisions,
   ClaudePrimedSessions,
   type PrimeSpec,
 } from '../src';
+
+if (import.meta.main) await boundCommand(import.meta.path);
 
 const arg = (name: string, fallback: string) => {
   const i = process.argv.indexOf(`--${name}`);

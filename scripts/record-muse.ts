@@ -8,6 +8,7 @@
 import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import type { CommandOptions } from '@muse-code/sdk';
 import { MuseSession } from '../src';
 import { spawnMuseHost } from '../src/muse-session';
@@ -27,6 +28,7 @@ const RESULT_TYPES: Readonly<Record<string, 'start' | 'usage' | 'read'>> = {
   'session/read': 'read',
 };
 
+await boundCommand('record-muse');
 const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'agent-session-muse-')));
 const session = new MuseSession({
   cwd: workspace,

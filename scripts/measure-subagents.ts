@@ -10,10 +10,14 @@
 //   - new standby context retires the old spares (interrupt) and pre-starts again; rewind works;
 //   - the side session's resident memory.
 // Prints numbers only, never prompts or answers.
+
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import { ClaudeSubagentSessions, type PrimedEvent } from '../src';
+
+if (import.meta.main) await boundCommand(import.meta.path);
 
 const arg = (name: string, fallback: string) => {
   const i = process.argv.indexOf(`--${name}`);

@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import {
   ClaudeCodeSession,
   CodexAppServerSession,
@@ -25,6 +26,7 @@ if (!['claude', 'codex-app-server'].includes(path))
 const runId = process.argv[3];
 if (!runId || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,80}$/.test(runId))
   throw Error('An explicit, new recording run ID is required');
+await boundCommand(`record:${path}:${runId}`);
 const root = resolve(import.meta.dir, '../..');
 const dir = join(root, 'fixtures/s0', runId, path);
 mkdirSync(join(root, 'fixtures/s0', runId), { recursive: true });

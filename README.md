@@ -452,3 +452,7 @@ MIT
 ## Runtime
 
 Development and new continuation captures use Bun 1.4.4, pinned in `.bun-version` and `package.json`. Historical S0 recordings retain their original Bun 1.3.14 evidence; they are not new 1.4.4 captures.
+
+## Local test limits
+
+Run `bun test` from the repo root. The test preload uses the shared config supervisor on macOS and Linux outside CI. It preserves test filters, reports process group memory and reclaims private scratch on exit. A duplicate suite in the same checkout exits 75. The measurement and recording scripts also run under the supervisor. Keep fixture outputs outside the temporary workspace.

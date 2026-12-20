@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import { ContinuationCapture } from './continuation';
 import { CONTINUATION_TASKS, continuationPlan } from './continuation-plan';
 import { sanitizeArgv, sanitizeVersion } from './lifecycle';
@@ -73,6 +74,7 @@ async function main(argv: string[]) {
     return;
   }
   // This branch is prepared for later authorization. Never invoked by preparation/check tests.
+  await boundCommand(`continuation:${path}:${runId}`);
   const root = resolve(import.meta.dir, '../..');
   const output = reserveOutput(root, path, runId);
   const sample = mkdtempSync(join(tmpdir(), `agent-session-continuation-${path}-`));

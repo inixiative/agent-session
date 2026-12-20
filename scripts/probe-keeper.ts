@@ -11,6 +11,7 @@
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import {
   attachKeeper,
   ClaudeCodeSession,
@@ -18,6 +19,8 @@ import {
   type KeeperSubprocess,
   spawnThroughKeeper,
 } from '../src';
+
+if (import.meta.main) await boundCommand(import.meta.path);
 
 const arg = (name: string, fallback: string) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -40,7 +43,7 @@ async function probe(
   rebuilt: (second: ClaudeCodeSession) => void,
   expectIn: string,
 ) {
-  const dir = mkdtempSync(join(tmpdir(), 'agent-session-keeper-probe-'));
+  const dir = mkdtempSync(join(tmpdir(), 'kp-'));
   chmodSync(dir, 0o700);
   let kept: KeeperSubprocess | undefined;
   const base: ClaudeCodeSessionConfig = { cwd: dir, model: 'haiku', ...config };

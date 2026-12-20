@@ -6,15 +6,19 @@
 // Records every spawn the host's hook saw (who asked, which agent type, allowed or refused and
 // why), every `next`/`moment`/`answer` call, every task start and end the CLI reported, and when
 // each role was first held. Prints counts and the timeline's gaps, never prompts or answers.
+
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import {
   ClaudeCodeSession,
   ClaudeInSessionDecisions,
   IN_SESSION_HOST_CHARTER,
   type PrimeSpec,
 } from '../src';
+
+if (import.meta.main) await boundCommand(import.meta.path);
 
 const arg = (name: string, fallback: string) => {
   const i = process.argv.indexOf(`--${name}`);

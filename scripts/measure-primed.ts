@@ -7,12 +7,15 @@
 import { chmodSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { boundCommand } from '@inixiative/config/boundCommand';
 import {
   ClaudePrimedSessions,
   CODEX_DECISION_DISABLED_FEATURES,
   CodexPrimedSessions,
   type PrimedSessions,
 } from '../src';
+
+if (import.meta.main) await boundCommand(import.meta.path);
 
 const arg = (name: string, fallback?: string) => {
   const i = process.argv.indexOf(`--${name}`);
