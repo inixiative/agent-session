@@ -20,7 +20,7 @@ const MISSING_MODEL_PATTERN =
 const ANTIGRAVITY_NO_BROWSER_PREFIX = 'No browser is available here';
 const AUTH_ERROR_PATTERN = /auth|sign[\s-]?in|log[\s-]?in|unauthenticated|credential/i;
 const RATE_LIMIT_ERROR_PATTERN =
-  /rate[\s_-]?limit|too\s+many\s+requests|resource_exhausted|quota\s+exceeded|\b429\b/i;
+  /rate[\s_-]?limit|too\s+many\s+requests|resource_exhausted|quota\s+(?:exceeded|reached)|\b429\b/i;
 
 /**
  * Inherited env vars that would override Gemini CLI OAuth/Google login with a
