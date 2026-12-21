@@ -181,7 +181,7 @@ export type PrimedEvent =
   | {
       /**
        * An in-session builder or dispatcher ended without being asked to. `started` is how many
-       * agents it had started: 0 means it started none.
+       * of its agents had started running: 0 means none did.
        */
       readonly type: 'starter-ended';
       readonly starter: 'builder' | 'dispatcher';

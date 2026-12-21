@@ -225,7 +225,7 @@ interface Starter {
   context: number;
   /** A dispatcher's builder: the root that started it and starts its next generation. */
   root?: Starter;
-  /** Agents it has started: a builder's dispatchers, a dispatcher's members. */
+  /** Agents of its own that started running: a builder's dispatchers, a dispatcher's members. */
   started: number;
   stopping?: boolean;
   ended?: boolean;
@@ -671,7 +671,6 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         const gen = waiting.find((g) => g.token === description) ?? waiting[0];
         if (!gen) return deny('Foundry starts this agent itself.');
         gen.toolUseId = String(input.tool_use_id ?? '');
-        if (gen.root) gen.root.started += 1;
         return pin(gen.prompt);
       }
       if (!ours) return deny('Foundry starts this agent itself.');
@@ -681,7 +680,6 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       const spare = waiting.find((sp) => sp.token === description) ?? waiting[0];
       if (!spare) return deny('Foundry starts this agent itself.');
       spare.toolUseId = String(input.tool_use_id ?? '');
-      spare.gen.started += 1;
       return pin(spare.prompt);
     }
     // The host's own tools answer only its own agents: a caller it does not know (anyone else, or a
@@ -729,6 +727,8 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         (toolUseId && this._byToolUse(toolUseId)) || (taskId && this._ownTask(taskId)) || undefined;
       if (!owner) return false;
       if (raw.subtype === 'task_started' && taskId) {
+        const startedBy = 'kind' in owner ? owner.root : owner.gen;
+        if (startedBy && !owner.taskId) startedBy.started += 1;
         owner.taskId = taskId;
         if (owner === this._roots[0]) this._rootStartedAt = Date.now();
         if ('kind' in owner && owner.kind === 'dispatch') {
@@ -1540,7 +1540,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       owner.ended = true;
       owner.next = undefined;
       if (owner.kind === 'root') {
-        if (this._closed) return;
+        if (this._closed || !this._roots.includes(owner)) return;
         this._emit({
           type: 'starter-ended',
           starter: 'builder',

@@ -1243,6 +1243,21 @@ describe('ClaudeInSessionDecisions', () => {
     expect(cli.results).toEqual(['READY']);
   });
 
+  test('a spawn the CLI refused is not counted as started', async () => {
+    const { cli, host, events } = await setup({ limit: 4 });
+    // root + dispatcher + 2 members fit; the third member's spawn is refused.
+    host.prestart(
+      't',
+      ['a', 'b', 'c'].map((r) => ({ spec: spec(r), standby: 'S' })),
+    );
+    await until(() => host.holding().held === 2 && host.snapshot().capacity?.awaitingSlot === 1);
+    cli.endTask('g1');
+    await until(() => events.some((e) => e.type === 'starter-ended'));
+    expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
+      { type: 'starter-ended', starter: 'dispatcher', status: 'completed', started: 2 },
+    ]);
+  });
+
   test('a dispatcher that dies leaves orphans that still serve but never end into the main thread', async () => {
     const { cli, host, events } = await setup();
     host.prestart(
