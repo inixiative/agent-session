@@ -1,7 +1,7 @@
 /**
  * Whether an assistant frame opens a message this owner has not counted yet. The CLI emits one
- * frame per content block and repeats the message's whole usage on each, so usage is added only
- * on the frame that starts a message.
+ * frame per content block and repeats the message's usage on each, so usage is added only on the
+ * frame that starts a message.
  */
 export function startsNewMessage(
   owner: { usageMessageId?: string },
