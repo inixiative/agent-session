@@ -518,7 +518,7 @@ describe('ClaudeInSessionDecisions', () => {
   });
 
   test('a builder that ends is rebuilt alone: the other builders, their dispatchers and their Wardens stay', async () => {
-    const { cli, host } = await setup({}, { dispatchers: 4, builders: 2, maxSetups: 3 });
+    const { cli, host, events } = await setup({}, { dispatchers: 4, builders: 2, maxSetups: 3 });
     host.prestart(
       't',
       Array.from({ length: 4 }, (_, i) => ({ spec: spec(`r${i}`), standby: 'S' })),
@@ -529,6 +529,9 @@ describe('ClaudeInSessionDecisions', () => {
       .map(([id]) => id);
     cli.endTask('root2');
     await until(() => cli.results.length === 2 && host.serving());
+    expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
+      { type: 'starter-ended', starter: 'builder', status: 'completed', started: 2 },
+    ]);
     const roots = [...cli.tasks.values()].filter((t) => t.type === 'foundry-root');
     // The first builder is the same task; the second was replaced under a new token.
     expect(roots.map((t) => t.token).sort()).toEqual(['root', 'root3']);
@@ -768,6 +771,7 @@ describe('ClaudeInSessionDecisions', () => {
     await until(() => ![...cli.tasks.values()].some((t) => t.token === 'g1'));
     expect([...cli.tasks.values()].some((t) => t.token === 'g1')).toBe(false);
     expect(events.some((e) => e.type === 'process-recycled')).toBe(true);
+    expect(events.some((e) => e.type === 'starter-ended')).toBe(false);
     const r = await host.decide(spec('a'), { input: 'M', standby: 'S' });
     expect(r.content).toBe('ANS:M');
     expect(cli.results).toEqual(['READY']);
@@ -1240,7 +1244,7 @@ describe('ClaudeInSessionDecisions', () => {
   });
 
   test('a dispatcher that dies leaves orphans that still serve but never end into the main thread', async () => {
-    const { cli, host } = await setup();
+    const { cli, host, events } = await setup();
     host.prestart(
       't',
       ['a', 'b'].map((r) => ({ spec: spec(r), standby: 'S' })),
@@ -1252,6 +1256,9 @@ describe('ClaudeInSessionDecisions', () => {
     // A new dispatcher starts; the orphans count as spares, so no new member is started.
     await until(() => cli.hookOutputs.filter((h) => h.type === 'foundry-dispatch').length === 2);
     await tick(20);
+    expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
+      { type: 'starter-ended', starter: 'dispatcher', status: 'completed', started: 2 },
+    ]);
     expect(cli.hookOutputs.filter((h) => h.type === 'foundry-warden').length).toBe(2);
     expect(host.snapshot().capacity).toMatchObject({ orphans: 2, orphanedOut: false });
     // An orphan serves; its answer call is held, so it never ends.
@@ -1308,6 +1315,25 @@ describe('ClaudeInSessionDecisions', () => {
     await until(() => host.setup.status === 'ready');
     expect(host.setup.status).toBe('ready');
     expect(await Promise.race([ready, tick(200).then(() => 'still waiting')])).toBe('resolved');
+  });
+
+  test('a builder that ends before starting a dispatcher is reported as having started none', async () => {
+    let held = false;
+    const { cli, host, events } = await setup({
+      // The first builder never gets its dispatcher started; its replacement does.
+      beforeSpawn: (type) => {
+        if (type !== 'foundry-dispatch' || held) return undefined;
+        held = true;
+        return new Promise<void>(() => {});
+      },
+    });
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    await until(() => held);
+    cli.endTask('root');
+    await until(() => host.setup.status === 'ready');
+    expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
+      { type: 'starter-ended', starter: 'builder', status: 'completed', started: 0 },
+    ]);
   });
 
   test('a root that dies is set up again, a bounded number of times', async () => {

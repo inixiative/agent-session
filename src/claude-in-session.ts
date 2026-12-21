@@ -225,6 +225,8 @@ interface Starter {
   context: number;
   /** A dispatcher's builder: the root that started it and starts its next generation. */
   root?: Starter;
+  /** Agents it has started: a builder's dispatchers, a dispatcher's members. */
+  started: number;
   stopping?: boolean;
   ended?: boolean;
   /** A dispatcher whose line went out to the root. */
@@ -669,6 +671,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         const gen = waiting.find((g) => g.token === description) ?? waiting[0];
         if (!gen) return deny('Foundry starts this agent itself.');
         gen.toolUseId = String(input.tool_use_id ?? '');
+        if (gen.root) gen.root.started += 1;
         return pin(gen.prompt);
       }
       if (!ours) return deny('Foundry starts this agent itself.');
@@ -678,6 +681,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       const spare = waiting.find((sp) => sp.token === description) ?? waiting[0];
       if (!spare) return deny('Foundry starts this agent itself.');
       spare.toolUseId = String(input.tool_use_id ?? '');
+      spare.gen.started += 1;
       return pin(spare.prompt);
     }
     // The host's own tools answer only its own agents: a caller it does not know (anyone else, or a
@@ -1042,7 +1046,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
 
   private _newRoot(): Starter {
     const token = rootToken(this._rootSeq++);
-    return { token, kind: 'root', prompt: STARTER(token), lines: [], context: 0 };
+    return { token, kind: 'root', prompt: STARTER(token), lines: [], context: 0, started: 0 };
   }
 
   private _armSetupDeadline(): void {
@@ -1134,6 +1138,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       prompt: STARTER(token),
       lines: [],
       context: 0,
+      started: 0,
       slice,
     };
     // A slice keeps its builder for good, so a builder's share never moves.
@@ -1536,6 +1541,12 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       owner.next = undefined;
       if (owner.kind === 'root') {
         if (this._closed) return;
+        this._emit({
+          type: 'starter-ended',
+          starter: 'builder',
+          status,
+          started: owner.started,
+        });
         this._rebuildBuilder(owner);
         return;
       }
@@ -1550,9 +1561,16 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
         this._roots.length
       )
         this._newGeneration(owner.slice);
-      if (!planned && !this._closed)
+      if (!planned && !this._closed) {
+        this._emit({
+          type: 'starter-ended',
+          starter: 'dispatcher',
+          status,
+          started: owner.started,
+        });
         for (const spare of this._spares.values())
           if (spare.gen === owner && !spare.done) this._orphan(spare);
+      }
       this._replenish();
       return;
     }

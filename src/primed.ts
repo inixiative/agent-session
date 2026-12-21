@@ -177,6 +177,16 @@ export type PrimedEvent =
       readonly type: 'role-recovered';
       readonly key: string;
       readonly role: string;
+    }
+  | {
+      /**
+       * An in-session builder or dispatcher ended without being asked to. `started` is how many
+       * agents it had started: 0 means it started none.
+       */
+      readonly type: 'starter-ended';
+      readonly starter: 'builder' | 'dispatcher';
+      readonly status: string;
+      readonly started: number;
     };
 
 export interface PrimedSnapshot {

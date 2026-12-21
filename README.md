@@ -287,6 +287,13 @@ const result = await decisions.decide(spec, { input, standby });
   A direct (cold) member that ends without answering is its decision's
   failure, never its role's. Why: a member that died on arrival was replaced
   with no bound (a test stand-in looped on it and took 23 GB, 2026-11-19).
+- **A starter that ends unasked is reported.** A builder or dispatcher that
+  ends while the host still wanted it emits one `starter-ended` event (which
+  of the two, the status it ended with, and how many agents it had started),
+  whether or not the host goes on to start another. `started: 0` is one that started nothing;
+  a dispatcher recycled at its bound and a closing host emit none. Why: a
+  starter that refused its instructions was replaced silently, so a chorus
+  that never came up looked like a slow one (2026-12-20).
 - **Held only.** A decision with `heldOnly` never starts a member: with no
   spare holding its standby, or if the held one is lost before delivery, it
   is refused unsent (`DecisionError`, `not-held`, `not-dispatched`). A caller that
