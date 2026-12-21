@@ -7,7 +7,7 @@
       "dependencies": {
         "@inixiative/json-rules": "^4.13.0",
         "@inixiative/secret-scratch": "^0.1.0",
-        "@muse-code/sdk": "1.5.0",
+        "@muse-code/sdk": "1.5.1",
         "zod": "4.3.6",
       },
       "devDependencies": {
@@ -100,7 +100,7 @@
 
     "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.0", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-JyFbAH+QNjuKWh0UTcYX5a9gm0X2k5u3JG9QSeWUf9Ght1b2HNB8Fi69T1BeAuYjBMLnxUvv2DkompVmUZZ/LQ=="],
 
-    "@muse-code/sdk": ["@muse-code/sdk@1.5.0", "", { "dependencies": { "esbuild": "0.28.2" }, "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"], "bin": { "muse-code-plugin": "dist/plugin/cli.js" } }, "sha512-JfgE+h0qYByc6X3RO9cR7Do5Lcmh++93ASEE97/wVPuDx4yVUyP0JZ4sh7YmczuWfFywesGe36A2dELP30l/2Q=="],
+    "@muse-code/sdk": ["@muse-code/sdk@1.5.1", "", { "dependencies": { "esbuild": "0.28.2" }, "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"], "bin": { "muse-code-plugin": "dist/plugin/cli.js" } }, "sha512-3AyqNWZj7pjlH3mSrhPIF/HxeUtHOEZsATJXiY9wvv2kfMtvRJwi+tCvIMb4dCqm/6XdUchfWmOcyHhQPM6kLQ=="],
 
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 
