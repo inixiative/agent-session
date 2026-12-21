@@ -1,4 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
+import {
+  type CodexTextOnlyViolation,
+  codexDecisionLaunchArgs,
+  codexDecisionThreadConfig,
+  codexInstructionSources,
+  codexTextOnlyViolation,
+} from './codex-primed';
 import { codexTokenCounts } from './codex-usage';
 import { codexLimitSnapshot, type LimitSnapshot, mergeLimits } from './limits';
 import { buildStrippedEnv } from './process-env';
@@ -140,6 +147,13 @@ export interface CodexSessionConfig {
   /** Environment merged over process.env (e.g. CODEX_HOME for a profile). */
   env?: Record<string, string | undefined>;
   /**
+   * Launch without callable tools, MCP servers, web search, project docs, or user instructions
+   * (`codexDecisionLaunchArgs`, `codexPermissions('plan')`, `CODEX_DECISION_THREAD_CONFIG`,
+   * refuses threads reporting `instructionSources` or loaded MCP servers, and fails/kills on
+   * MCP startup or non-text items). Keeps `send()` image attachments.
+   */
+  textOnly?: boolean;
+  /**
    * Override for the process spawner. Defaults to Bun.spawn. Tests inject a fake
    * subprocess that emulates the codex JSON-RPC protocol; the docker-spawn helper
    * wraps the CLI in `docker run`.
@@ -186,6 +200,7 @@ export class CodexAppServerSession implements HarnessSession {
   private _baseContext?: string;
   private _spawn?: CodexSpawn;
   private _env?: Record<string, string | undefined>;
+  private _textOnly: boolean;
 
   // -- Process --
   private _proc: PipedSubprocess | null = null;
@@ -242,10 +257,32 @@ export class CodexAppServerSession implements HarnessSession {
     this._externalSessionId = config?.externalSessionId;
     this._spawn = config?.spawn;
     this._env = config?.env;
+    this._textOnly = config?.textOnly ?? false;
     this._startedAt = Date.now();
     const { onThreadReady, ...options } = config?.appServer ?? {};
     this._onThreadReady = onThreadReady;
-    this._options = retainEvidence(options);
+    const textOnlyPermissions = codexPermissions('plan');
+    if (this._textOnly) {
+      if (options.requiredMcpServer)
+        throw new Error(
+          'requiredMcpServer requires a session with tools; textOnly sessions have none',
+        );
+      if (options.approvalPolicy && options.approvalPolicy !== textOnlyPermissions.approvalPolicy)
+        throw new Error(
+          `textOnly sessions run with approvalPolicy "${textOnlyPermissions.approvalPolicy}" and cannot use tool gates`,
+        );
+      if (options.sandbox && options.sandbox !== textOnlyPermissions.sandbox)
+        throw new Error(`textOnly sessions run with sandbox "${textOnlyPermissions.sandbox}"`);
+    }
+    this._options = retainEvidence(
+      this._textOnly
+        ? {
+            ...options,
+            ...textOnlyPermissions,
+            config: codexDecisionThreadConfig(options.config),
+          }
+        : options,
+    );
     const required = this._options.requiredMcpServer;
     if (
       required &&
@@ -1101,7 +1138,7 @@ export class CodexAppServerSession implements HarnessSession {
   }
 
   private _serverRequest(request: Record<string, unknown>): boolean {
-    if (this._approval(request)) return true;
+    if (!this._textOnly && this._approval(request)) return true;
     // JSON-RPC's explicit method-not-supported refusal also covers unknown future
     // requests. Never approve native work or echo private request parameters.
     const payload = `${JSON.stringify({
@@ -1135,6 +1172,7 @@ export class CodexAppServerSession implements HarnessSession {
       timestamp: Date.now(),
       raw: { type: 'server-request-refusal', status: 'refused' },
     });
+    if (this._textOnly) this._violateTextOnly('server-request');
     return true;
   }
 
@@ -1151,7 +1189,35 @@ export class CodexAppServerSession implements HarnessSession {
     );
   }
 
+  private _violateTextOnly(reason: CodexTextOnlyViolation): void {
+    if (!this._alive) return;
+    const a = this._inflight?.evidence;
+    this._emit({
+      ...(a ? { admissionId: a.admissionId, ...a.identity } : {}),
+      kind: 'native_status',
+      timestamp: Date.now(),
+      raw: { type: 'text-only-violation', reason },
+    });
+    const err = new NativeValidationError(`Text-only session violation: ${reason}`);
+    this._rejectInflight(err, 'validation');
+    this._turnDone?.();
+    this._turnDone = undefined;
+    this.kill();
+  }
+
   private async _readiness(): Promise<void> {
+    if (this._textOnly) {
+      const result = object(
+        await this._rpcRequest('mcpServerStatus/list', {
+          threadId: this._externalSessionId,
+          detail: 'toolsAndAuthOnly',
+          limit: 1,
+        }),
+      );
+      if (!Array.isArray(result?.data)) this._refuse('mcp-inventory-malformed');
+      if (result.data.length > 0) this._refuse('mcp-servers-loaded');
+      return;
+    }
     const required = this._options.requiredMcpServer;
     if (!required) return;
     let cursor: string | undefined;
@@ -1217,7 +1283,7 @@ export class CodexAppServerSession implements HarnessSession {
   }
 
   private _buildSpawnArgs(): string[] {
-    return ['app-server', '--listen', 'stdio://'];
+    return this._textOnly ? codexDecisionLaunchArgs() : ['app-server', '--listen', 'stdio://'];
   }
 
   private async _handshake(): Promise<void> {
@@ -1318,6 +1384,14 @@ export class CodexAppServerSession implements HarnessSession {
           thread.turns.some((value) => !this._turn(value)))
       )
         this._refuse('configuration-missing-or-incompatible');
+      if (this._textOnly) {
+        if (codexInstructionSources(response)) this._refuse('instruction-sources-loaded');
+        if (
+          response?.approvalPolicy !== this._approvalPolicy ||
+          object(response?.sandbox)?.type !== SANDBOX_TYPES[this._sandbox]
+        )
+          this._refuse('configuration-missing-or-incompatible');
+      }
       // Sub-agents belong to the thread that spawned them.
       if (this._externalSessionId !== id) this._children.clear();
       this._externalSessionId = id;
@@ -1456,6 +1530,11 @@ export class CodexAppServerSession implements HarnessSession {
     const params = object(msg.params),
       turn = this._turn(params?.turn),
       item = object(params?.item);
+    const violation = this._textOnly ? codexTextOnlyViolation(method, params) : undefined;
+    if (violation) {
+      this._violateTextOnly(violation);
+      return [];
+    }
     const str = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
     const threadId = str(params?.threadId),
       turnId = turn?.id ?? str(params?.turnId),

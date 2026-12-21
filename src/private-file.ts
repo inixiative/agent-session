@@ -3,12 +3,24 @@ import {
   closeSync,
   fchmodSync,
   constants as fsConstants,
+  lstatSync,
   openSync,
   renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+
+/** An owned private (0700) real directory; nothing about its contents. */
+export function assertPrivateDirectory(directory: string): void {
+  const stat = lstatSync(directory);
+  if (
+    !stat.isDirectory() ||
+    (stat.mode & 0o077) !== 0 ||
+    (process.getuid && stat.uid !== process.getuid())
+  )
+    throw Error('Private directory must be an owned 0700 directory, not a symlink');
+}
 
 /** Writes a file only its owner can read, whole or not at all: a private temp file, then a rename. */
 export function writePrivateFile(filePath: string, text: string): void {

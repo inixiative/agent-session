@@ -4,12 +4,23 @@
  * own, and so does `agy login`, whose login is read back from that directory. The machine's own
  * logins are never read or written, and a printed token never reaches `onOutput`.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+} from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { writePrivateFile } from './private-file';
+import { assertPrivateDirectory, writePrivateFile } from './private-file';
 import { inheritedProcessEnv } from './process-env';
 import { PROFILE_VARIABLE } from './profile-variable';
+
+export { assertPrivateDirectory };
 
 export type SignInRuntime = keyof typeof PROFILE_VARIABLE | 'agy';
 
@@ -52,6 +63,7 @@ export interface SignIn {
 }
 
 const COMPETING_ENV = /^(ANTHROPIC_|OPENAI_|CODEX_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/;
+const CODEX_FILE_CREDENTIAL_CONFIG = 'cli_auth_credentials_store = "file"\n';
 const SETUP_TOKEN = /sk-ant-oat\d+-[A-Za-z0-9_-]{20,}/g;
 const SIGN_IN_URL = /https:\/\/[^\s"'<>]*(?:oauth|authorize|auth\.openai\.com)[^\s"'<>]*/i;
 const USER_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/;
@@ -99,6 +111,43 @@ const onTerminal = (argv: string[], env: Record<string, string | undefined>): Si
     kill: () => child.kill(),
   };
 };
+
+/**
+ * Links an existing Codex profile's `auth.json` into a private `0700` `CODEX_HOME` with file-backed
+ * credential storage: Codex rewrites `auth.json` in place, so a token refresh lands in
+ * `profileDirectory` and every holder of the login sees it (a copy would fork the single-use
+ * refresh token). Nothing else from `profileDirectory` is reachable.
+ */
+export function linkCodexLogin(
+  codexHome: string,
+  profileDirectory: string,
+  extraConfigToml = '',
+): void {
+  if (!isAbsolute(profileDirectory))
+    throw Error('Codex profile directory must be an absolute path');
+  if (/^\s*cli_auth_credentials_store\s*=/m.test(extraConfigToml))
+    throw Error('extraConfigToml cannot override cli_auth_credentials_store');
+  if (resolve(codexHome) === resolve(profileDirectory))
+    throw Error('Codex home and profile directory must be different directories');
+  mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+  assertPrivateDirectory(codexHome);
+  if (existsSync(profileDirectory) && realpathSync(codexHome) === realpathSync(profileDirectory))
+    throw Error('Codex home and profile directory must be different directories');
+  const configToml = extraConfigToml
+    ? `${CODEX_FILE_CREDENTIAL_CONFIG}${extraConfigToml}`
+    : CODEX_FILE_CREDENTIAL_CONFIG;
+  writePrivateFile(join(codexHome, 'config.toml'), configToml);
+  const link = join(codexHome, 'auth.json'),
+    target = join(profileDirectory, 'auth.json');
+  const temporary = join(codexHome, `.auth-${randomUUID()}`);
+  symlinkSync(target, temporary);
+  try {
+    renameSync(temporary, link);
+  } catch (error) {
+    unlinkSync(temporary);
+    throw error;
+  }
+}
 
 /** Puts a stored Codex login in a private `CODEX_HOME`. It holds no refresh token. */
 export function writeCodexLogin(
@@ -175,14 +224,9 @@ function fetchSignInEnvironmentOrThrow(runtime: SignInRuntime, options: SignInOp
   const { profileDirectory } = options;
   const source = options.env ?? inheritedProcessEnv();
   if (runtime === 'agy') {
-    const directory = lstatSync(profileDirectory);
-    if (
-      !isAbsolute(profileDirectory) ||
-      !directory.isDirectory() ||
-      (directory.mode & 0o077) !== 0 ||
-      (process.getuid && directory.uid !== process.getuid())
-    )
+    if (!isAbsolute(profileDirectory))
       throw Error('Antigravity requires a private profile directory');
+    assertPrivateDirectory(profileDirectory);
     // why: an earlier login left here would be returned as this sign-in's.
     if (existsSync(antigravityLoginFilePath(profileDirectory)))
       throw Error('This profile directory already holds an Antigravity login');
@@ -229,10 +273,7 @@ export function startSignIn(runtime: SignInRuntime, options: SignInOptions): Sig
   const run = async (): Promise<SignInTokens> => {
     const env = fetchSignInEnvironmentOrThrow(runtime, options);
     if (runtime === 'codex')
-      writePrivateFile(
-        join(profileDirectory, 'config.toml'),
-        'cli_auth_credentials_store = "file"\n',
-      );
+      writePrivateFile(join(profileDirectory, 'config.toml'), CODEX_FILE_CREDENTIAL_CONFIG);
     // why: spawned before the first await, so `sendCode` and `cancel` reach it from the start.
     child = spawn(argv, env);
 

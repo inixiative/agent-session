@@ -793,4 +793,21 @@ describe('CodexPrimedSessions hedging review regressions', () => {
     expect(error).toMatchObject({ reason: 'timeout', settled: true, hedged: true });
     expect(d.processes[0]!.killed).toBe(true);
   });
+
+  test('threadConfig merges under CODEX_DECISION_THREAD_CONFIG and refuses tool/policy keys', async () => {
+    const d = appServer();
+    expect(() => host(d, { threadConfig: { mcp_servers: {} } })).toThrow(
+      'forbid thread config key "mcp_servers"',
+    );
+    const { h } = host(d, {
+      threadConfig: { model_provider: 'custom', 'skills.enabled': true, project_doc_max_bytes: 99 },
+    });
+    await h.decide(spec, { input: 'q' });
+    const started = d.requests('thread/start')[0]?.params as {
+      config?: Record<string, unknown>;
+    };
+    expect(started?.config?.model_provider).toBe('custom');
+    expect(started?.config?.['skills.enabled']).toBe(false);
+    expect(started?.config?.project_doc_max_bytes).toBe(0);
+  });
 });

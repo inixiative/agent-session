@@ -115,7 +115,58 @@ export function codexDecisionLaunchArgs(): string[] {
   ];
 }
 
-const TEXT_ITEMS = new Set(['userMessage', 'agentMessage', 'reasoning']);
+export const CODEX_TEXT_ITEMS: ReadonlySet<string> = new Set([
+  'userMessage',
+  'agentMessage',
+  'reasoning',
+]);
+
+export type CodexTextOnlyViolation = 'mcp-server-started' | 'non-text-item' | 'server-request';
+
+const FORBIDDEN_DECISION_CONFIG_KEYS = new Set([
+  'mcp_servers',
+  'features',
+  'tools',
+  'skills',
+  'web_search',
+  'sandbox_mode',
+  'approval_policy',
+]);
+
+const FORBIDDEN_DECISION_CONFIG_PREFIXES = ['mcp_servers.', 'features.', 'tools.'];
+
+/**
+ * Merges caller per-thread config under `CODEX_DECISION_THREAD_CONFIG`, keeping decision
+ * invariants authoritative and refusing tool/policy keys.
+ */
+export function codexDecisionThreadConfig(
+  extra?: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  if (extra) {
+    for (const key of Object.keys(extra)) {
+      if (
+        FORBIDDEN_DECISION_CONFIG_KEYS.has(key) ||
+        FORBIDDEN_DECISION_CONFIG_PREFIXES.some((prefix) => key.startsWith(prefix))
+      )
+        throw new Error(`textOnly sessions forbid thread config key "${key}"`);
+    }
+  }
+  return { ...extra, ...CODEX_DECISION_THREAD_CONFIG };
+}
+
+/** Returns the text-only violation reason for a Codex app-server notification, or undefined if allowed. */
+export function codexTextOnlyViolation(
+  method: string,
+  params: Record<string, unknown> | undefined,
+): CodexTextOnlyViolation | undefined {
+  if (method === 'mcpServer/startupStatus/updated') return 'mcp-server-started';
+  if (method === 'item/started' || method === 'item/completed') {
+    const item = object(params?.item);
+    const type = typeof item?.type === 'string' ? item.type : 'unknown';
+    if (!CODEX_TEXT_ITEMS.has(type)) return 'non-text-item';
+  }
+  return undefined;
+}
 const PRIMER_SUFFIX =
   '\n\nThe above is standing context for the decisions that follow. Reply with OK only.';
 const DEFAULT_BASE =
@@ -170,7 +221,7 @@ export interface CodexPrimedConfig {
    * with no tier, and a tighter tail. May consume subscription usage faster; off when omitted.
    */
   serviceTier?: string;
-  /** Extra per-thread configuration merged over CODEX_DECISION_THREAD_CONFIG (e.g. provider transport settings). */
+  /** Extra per-thread configuration merged under CODEX_DECISION_THREAD_CONFIG; decision keys win and tool/policy keys are refused. */
   threadConfig?: Readonly<Record<string, unknown>>;
   clientName?: string;
   onEvent?: (event: PrimedEvent) => void;
@@ -222,7 +273,9 @@ interface Branch {
 }
 
 /** Instruction files Codex loaded into a thread (the user's AGENTS.md, project docs); a decision allows none. */
-const instructionSources = (response: Record<string, unknown> | undefined): string | undefined => {
+export const codexInstructionSources = (
+  response: Record<string, unknown> | undefined,
+): string | undefined => {
   const sources = response?.instructionSources;
   return Array.isArray(sources) && sources.length ? sources.map(String).join(', ') : undefined;
 };
@@ -297,6 +350,7 @@ export class CodexPrimedSessions implements PrimedSessions {
   private _closed = false;
   private _failures: number[] = [];
   private _idleTimer?: ReturnType<typeof setInterval>;
+  private readonly _threadConfig: Record<string, unknown>;
 
   constructor(config: CodexPrimedConfig) {
     const bin = config.bin ?? 'codex';
@@ -307,6 +361,7 @@ export class CodexPrimedSessions implements PrimedSessions {
       throw Error(`Invalid codex effort "${config.effort}"`);
     if (!config.cwd?.startsWith('/'))
       throw Error('Primed Codex sessions require an absolute private working directory');
+    this._threadConfig = codexDecisionThreadConfig(config.threadConfig);
     this._config = {
       ...config,
       bin,
@@ -759,6 +814,15 @@ export class CodexPrimedSessions implements PrimedSessions {
     if (!branch || !threadId || branch.conn !== conn) return;
     const turn = object(params?.turn),
       item = object(params?.item);
+    const violation = codexTextOnlyViolation(method, params);
+    if (violation) {
+      const detail =
+        violation === 'non-text-item'
+          ? `item ${typeof item?.type === 'string' ? item.type : 'unknown'}`
+          : 'mcp server started';
+      this._violation(conn, threadId, branch, detail);
+      return;
+    }
     switch (method) {
       case 'turn/started':
         if (typeof turn?.id === 'string') branch.turnId ??= turn.id;
@@ -766,10 +830,6 @@ export class CodexPrimedSessions implements PrimedSessions {
       case 'item/started':
       case 'item/completed': {
         const type = typeof item?.type === 'string' ? item.type : 'unknown';
-        if (!TEXT_ITEMS.has(type)) {
-          this._violation(conn, threadId, branch, `item ${type}`);
-          break;
-        }
         if (
           method === 'item/completed' &&
           type === 'agentMessage' &&
@@ -785,9 +845,6 @@ export class CodexPrimedSessions implements PrimedSessions {
         break;
       case 'thread/tokenUsage/updated':
         branch.usage = object(object(params?.tokenUsage)?.last);
-        break;
-      case 'mcpServer/startupStatus/updated':
-        this._violation(conn, threadId, branch, 'mcp server started');
         break;
       case 'error':
       case 'warning': {
@@ -1087,13 +1144,13 @@ export class CodexPrimedSessions implements PrimedSessions {
       sandbox: 'read-only',
       baseInstructions: this._config.baseInstructions,
       developerInstructions: instructions,
-      config: { ...CODEX_DECISION_THREAD_CONFIG, ...this._config.threadConfig },
+      config: this._threadConfig,
       ...(this._config.serviceTier ? { serviceTier: this._config.serviceTier } : {}),
     };
   }
 
   private _assertDecisionThread(response: Record<string, unknown> | undefined): void {
-    const leaked = instructionSources(response);
+    const leaked = codexInstructionSources(response);
     if (leaked) throw instructionLeak(leaked);
     if (this._config.requireSubscription && response?.model !== this._config.model)
       throw new DecisionError(

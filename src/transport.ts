@@ -114,7 +114,7 @@ export const TRANSPORTS: Readonly<Record<TransportKind, TransportDescriptor>> = 
       approvals: 'callback',
       usage: true,
       limits: { stream: true, poll: true },
-      textOnly: false,
+      textOnly: true,
       images: true,
       primed: 'fork',
       survivesHostRestart: false,
@@ -122,7 +122,7 @@ export const TRANSPORTS: Readonly<Record<TransportKind, TransportDescriptor>> = 
     },
     notes: [
       '`codex app-server --listen stdio://` with thread/start, thread/resume, turn/start.',
-      "CodexAppServerSession runs with the profile's tools; tool-free text sessions are CodexPrimedSessions (primed: fork).",
+      'Pass textOnly: true on CodexAppServerSession for a tool-free, image-capable session; CodexPrimedSessions provides forked primed decisions (primed: fork).',
       'interruptNative() sends turn/interrupt; push() sends turn/steer against the owned turn.',
       'appServer.approvalPolicy/sandbox (default never / danger-full-access; `codexPermissions(mode)`) set the thread policy; command and file-change approvals for the owned turn go to onToolRequest() gates (`permission`) and are answered accept/decline. Other server requests are refused (-32601).',
       'Primed decisions (CodexPrimedSessions) host every key as a thread of one process per account and fork the primed thread per cycle.',

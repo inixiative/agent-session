@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
 import {
+  CODEX_DECISION_THREAD_CONFIG,
   CodexAppServerSession,
+  type CodexSessionConfig,
+  codexDecisionLaunchArgs,
   NativeBindingMissingError,
   NativeModelMissingError,
   nativeBindingMissing,
@@ -24,6 +27,11 @@ function fixture(
     threadStatus?: string;
     threadState?: unknown;
     nativeSessionId?: string;
+    textOnly?: boolean;
+    appServer?: CodexSessionConfig['appServer'];
+    instructionSources?: string[];
+    mcpServers?: unknown[];
+    threadPolicy?: { approvalPolicy?: unknown; sandbox?: unknown } | 'omit';
   } = {},
 ) {
   let out!: ReadableStreamDefaultController<Uint8Array>,
@@ -53,6 +61,14 @@ function fixture(
               },
               model: 'observed-model',
               reasoningEffort: 'high',
+              ...(opts.threadPolicy === 'omit'
+                ? {}
+                : opts.threadPolicy
+                  ? opts.threadPolicy
+                  : opts.textOnly
+                    ? { approvalPolicy: 'never', sandbox: { type: 'readOnly' } }
+                    : {}),
+              ...(opts.instructionSources ? { instructionSources: opts.instructionSources } : {}),
             },
           }),
     });
@@ -85,6 +101,8 @@ function fixture(
         if (r.method === 'initialize') queueMicrotask(() => emit({ id: r.id, result: {} }));
         if (['thread/start', 'thread/resume'].includes(r.method) && !opts.holdThread)
           queueMicrotask(replyThread);
+        if (r.method === 'mcpServerStatus/list')
+          queueMicrotask(() => emit({ id: r.id, result: { data: opts.mcpServers ?? [] } }));
         if (r.method === 'turn/start' && opts.writeError) throw opts.writeError;
       },
       flush() {},
@@ -97,6 +115,8 @@ function fixture(
     model: 'requested-model',
     effort: 'xhigh',
     timeout: 250,
+    textOnly: opts.textOnly,
+    appServer: opts.appServer,
     spawn: (cmd) => {
       commands.push([...cmd]);
       return proc;
@@ -920,4 +940,182 @@ test('serviceTier is sent on thread/start, thread/resume, and turn/start when co
       (e.raw as { type?: string } | undefined)?.type === 'thread-configured',
   );
   expect((configured?.raw as { serviceTier?: string } | undefined)?.serviceTier).toBe('fast');
+});
+
+test('text-only rejects contradictory options and tool gates', () => {
+  expect(
+    () =>
+      new CodexAppServerSession({
+        textOnly: true,
+        appServer: { approvalPolicy: 'on-request' },
+      }),
+  ).toThrow('approvalPolicy "never"');
+  expect(
+    () =>
+      new CodexAppServerSession({
+        textOnly: true,
+        appServer: { sandbox: 'workspace-write' },
+      }),
+  ).toThrow('sandbox "read-only"');
+  expect(
+    () =>
+      new CodexAppServerSession({
+        textOnly: true,
+        appServer: { requiredMcpServer: { name: 'foundry', tools: ['ping'] } },
+      }),
+  ).toThrow('textOnly sessions have none');
+  for (const key of [
+    'mcp_servers',
+    'mcp_servers.node_repl',
+    'features.shell_tool',
+    'tools',
+    'tools.web_search',
+    'skills',
+    'web_search',
+    'sandbox_mode',
+    'approval_policy',
+  ]) {
+    expect(
+      () =>
+        new CodexAppServerSession({
+          textOnly: true,
+          appServer: { config: { [key]: true } },
+        }),
+    ).toThrow(`forbid thread config key "${key}"`);
+  }
+  const session = new CodexAppServerSession({ textOnly: true });
+  expect(() => session.onToolRequest(() => ({ behavior: 'deny', message: 'no tools' }))).toThrow(
+    'approvalPolicy',
+  );
+});
+
+test('text-only uses decision launch args, authoritative decision config, empty MCP check, and keeps image inputs', async () => {
+  const f = fixture({
+    textOnly: true,
+    appServer: { config: { model_provider: 'custom', 'skills.enabled': true } },
+  });
+  await f.session.start();
+  expect(f.commands[0]?.slice(1)).toEqual(codexDecisionLaunchArgs());
+
+  const pending = f.session.send('inspect screenshot', {
+    images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }],
+  });
+  await tick();
+  await tick();
+  f.rpc('turn-1');
+  f.begin('turn-1');
+  f.notify('item/completed', {
+    turnId: 'turn-1',
+    item: { id: 'm1', type: 'agentMessage', text: '{"ok":true}' },
+  });
+  f.terminal('turn-1');
+
+  const res = await pending;
+  expect(res.content).toBe('{"ok":true}');
+
+  const threadStart = f.requests.find((r) => r.method === 'thread/start');
+  expect(threadStart?.params?.approvalPolicy).toBe('never');
+  expect(threadStart?.params?.sandbox).toBe('read-only');
+  expect(threadStart?.params?.config).toEqual({
+    model_provider: 'custom',
+    ...CODEX_DECISION_THREAD_CONFIG,
+  });
+  expect(f.requests.some((r) => r.method === 'mcpServerStatus/list')).toBe(true);
+  expect(f.calls()[0]?.params?.input).toEqual([
+    { type: 'text', text: 'inspect screenshot' },
+    { type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' },
+  ]);
+});
+
+test('text-only refuses loaded instructionSources without leaking paths and refuses loaded MCP servers before turn/start', async () => {
+  const leaked = fixture({
+    textOnly: true,
+    instructionSources: ['/Users/me/.codex/AGENTS.md'],
+  });
+  await leaked.session.start();
+  await expect(leaked.session.send('go')).rejects.toThrow('instruction-sources-loaded');
+  expect(leaked.calls()).toHaveLength(0);
+  const refusedEvent = leaked.session.events.find(
+    (e) =>
+      e.kind === 'native_status' &&
+      (e.raw as { type?: string } | undefined)?.type === 'thread-refused',
+  );
+  expect(JSON.stringify(refusedEvent)).not.toContain('AGENTS.md');
+
+  const withMcp = fixture({
+    textOnly: true,
+    mcpServers: [{ name: 'node_repl', runtimeStatus: 'connected' }],
+  });
+  await withMcp.session.start();
+  await expect(withMcp.session.send('go')).rejects.toThrow('mcp-servers-loaded');
+  expect(withMcp.calls()).toHaveLength(0);
+
+  const missingPolicy = fixture({ textOnly: true, threadPolicy: 'omit' });
+  await missingPolicy.session.start();
+  await expect(missingPolicy.session.send('go')).rejects.toThrow(
+    'configuration-missing-or-incompatible',
+  );
+  expect(missingPolicy.calls()).toHaveLength(0);
+
+  const wrongSandbox = fixture({
+    textOnly: true,
+    threadPolicy: { approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } },
+  });
+  await wrongSandbox.session.start();
+  await expect(wrongSandbox.session.send('go')).rejects.toThrow(
+    'configuration-missing-or-incompatible',
+  );
+  expect(wrongSandbox.calls()).toHaveLength(0);
+});
+
+test('text-only fails and kills the process on MCP startup, non-text items, or server requests', async () => {
+  const mcpStart = fixture({ textOnly: true });
+  await mcpStart.session.start();
+  const mcpPending = mcpStart.session.send('go');
+  await tick();
+  await tick();
+  mcpStart.rpc('turn-1');
+  mcpStart.begin('turn-1');
+  mcpStart.emitBatch([
+    { method: 'mcpServer/startupStatus/updated', params: { name: 'node_repl' } },
+    { method: 'mcpServer/startupStatus/updated', params: { name: 'node_repl' } },
+  ]);
+  await expect(mcpPending).rejects.toThrow('mcp-server-started');
+  expect(mcpStart.session.alive).toBe(false);
+  expect(
+    mcpStart.session.events.filter(
+      (e) =>
+        e.kind === 'native_status' &&
+        (e.raw as { type?: string } | undefined)?.type === 'text-only-violation',
+    ),
+  ).toHaveLength(1);
+
+  const nonText = fixture({ textOnly: true });
+  await nonText.session.start();
+  const itemPending = nonText.session.send('go');
+  await tick();
+  await tick();
+  nonText.rpc('turn-1');
+  nonText.begin('turn-1');
+  nonText.emit({
+    method: 'item/started',
+    params: { threadId: 'other-thread', item: { id: 'c1', type: 'commandExecution' } },
+  });
+  await expect(itemPending).rejects.toThrow('non-text-item');
+  expect(nonText.session.alive).toBe(false);
+
+  const serverReq = fixture({ textOnly: true });
+  await serverReq.session.start();
+  const reqPending = serverReq.session.send('go');
+  await tick();
+  await tick();
+  serverReq.rpc('turn-1');
+  serverReq.begin('turn-1');
+  serverReq.emit({
+    id: 99,
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: serverReq.threadId, turnId: 'turn-1', command: 'ls' },
+  });
+  await expect(reqPending).rejects.toThrow('server-request');
+  expect(serverReq.session.alive).toBe(false);
 });

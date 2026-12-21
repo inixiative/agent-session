@@ -213,7 +213,7 @@ const result = await decisions.decide(
 );
 ```
 
-Run Codex decisions on a private `CODEX_HOME` that holds only the login (link
+Run Codex decisions on a private `CODEX_HOME` prepared with `linkCodexLogin` (links
 `auth.json` from the account's home; a copy forks its refresh token): Codex has no
 setting that drops the user's own `AGENTS.md`, and a decision thread that reports
 any instruction source is refused.
@@ -435,6 +435,11 @@ login moved between fresh Linux hosts, and one warm `agy acp` process answering 
 decisions from it. Several hosts renewing one login at the same time is expected to work,
 because Google's refresh token does not rotate, and has not been measured.
 See [Google's supported uses](https://antigravity.google/terms/).
+
+`linkCodexLogin(codexHome, profileDirectory, extraConfigToml?)` prepares a private `0700`
+`CODEX_HOME` (`assertPrivateDirectory`) with `cli_auth_credentials_store = "file"` in `config.toml`
+and an atomic symlink to `profileDirectory/auth.json` so Codex refreshes the login in place without
+loading the user's MCP servers or `AGENTS.md`.
 
 ## Roadmap
 

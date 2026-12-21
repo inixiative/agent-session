@@ -34,7 +34,7 @@ Callers branch on capabilities, not on kinds.
 | Approvals | callback (`toolGate`) | callback | callback | callback | – | – |
 | Usage per turn | yes | yes | yes | yes | – | – |
 | Limits: stream / poll | yes / yes | yes / yes | yes / yes | yes / no | – | – |
-| Text-only session | yes | no³ | no | yes | – | – |
+| Text-only session | yes | yes³ | no | yes | – | – |
 | Primed reset | system prompt + fresh session | fork | none | none | – | – |
 | Billing | subscription | subscription | subscription | subscription | subscription | api |
 
@@ -44,8 +44,8 @@ Codex has one transport, `codex app-server --listen stdio://`; Codex CLI 0.155 h
 ¹ `--resume-session-at` exists natively but is not wired.
 ² codex-cli 0.155.1 refuses `thread/rollback` for ephemeral threads ("requires persisted
 thread history") and for persisted ones ("paginated threads do not support thread/rollback").
-³ `CodexAppServerSession` runs with the profile's tools; tool-free text sessions on this
-transport are `CodexPrimedSessions` (the "Primed reset" row).
+³ `CodexAppServerSession({ textOnly: true })` enforces a tool-free session while keeping image
+inputs; `CodexPrimedSessions` adds forked prefix caching (the "Primed reset" row).
 ⁴ Muse Code 1.5.1, live and recorded (`fixtures/muse`): start with the profile read back,
 multi-stage shell and network approvals, text, tool and usage events, `usage/changed`,
 `usage/read`. Checked live on 1.4.14 without a model turn, not recorded: fork, resume with
@@ -144,7 +144,7 @@ tag when one role runs under several instructions.
 | Warm path | fork ≈ 60–90 ms, then the turn | pre-spawned spare session: no process start |
 | Prompt cache | the provider keys its cache per conversation | `CLAUDE_DECISION_CACHE_ENV`: the system prompt cached for 1 h, the messages (each decision's input) for 5 min |
 | Cleanup | fork unsubscribed; primed thread deleted on eviction/close; orphans in the private cwd swept at start | nothing is persisted |
-| Text-only | features, plugins, notify, project docs, tool instructions disabled; read-only sandbox; approvals never; run on a private `CODEX_HOME` holding only the login (the user's AGENTS.md, memories and MCP servers live in theirs) | `--safe-mode --tools "" --strict-mcp-config …` |
+| Text-only | features, plugins, notify, project docs, tool instructions disabled; read-only sandbox; approvals never; run on a private `CODEX_HOME` prepared with `linkCodexLogin` (the user's AGENTS.md, memories and MCP servers live in theirs) | `--safe-mode --tools "" --strict-mcp-config …` |
 | Violations | a thread reporting `instructionSources` → refused before any turn; non-text item, MCP startup or server request → interrupt, recycle process | tool activity → decision fails |
 
 Why fork and not rollback: codex-cli 0.155.1 refuses rollback on both thread

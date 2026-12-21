@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  assertPrivateDirectory,
+  linkCodexLogin,
   type SignInProcess,
   startSignIn,
   writeAntigravityLogin,
@@ -332,5 +337,58 @@ test('a stored Codex login holds only the account and short-lived credentials', 
       refresh_token: '',
     },
     last_refresh: expect.any(String),
+  });
+});
+
+describe('linkCodexLogin and assertPrivateDirectory', () => {
+  test('creates a 0700 home with file-store config, optional extra config, and atomic auth.json symlink', () => {
+    const profileDirectory = join(directory, 'user-codex');
+    const codexHome = join(directory, 'private-home');
+    mkdirSync(profileDirectory, { mode: 0o700 });
+    writeFileSync(join(profileDirectory, 'auth.json'), '{"auth_mode":"chatgpt"}', { mode: 0o600 });
+
+    linkCodexLogin(codexHome, profileDirectory);
+
+    expect(statSync(codexHome).mode & 0o777).toBe(0o700);
+    expect(statSync(join(codexHome, 'config.toml')).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(codexHome, 'config.toml'), 'utf8')).toBe(
+      'cli_auth_credentials_store = "file"\n',
+    );
+    expect(lstatSync(join(codexHome, 'auth.json')).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(join(codexHome, 'auth.json'))).toBe(join(profileDirectory, 'auth.json'));
+
+    // Extra config is appended after the mandatory file-store line.
+    linkCodexLogin(codexHome, profileDirectory, 'web_search = "disabled"\n');
+    expect(readFileSync(join(codexHome, 'config.toml'), 'utf8')).toBe(
+      'cli_auth_credentials_store = "file"\nweb_search = "disabled"\n',
+    );
+    expect(readlinkSync(join(codexHome, 'auth.json'))).toBe(join(profileDirectory, 'auth.json'));
+
+    // Replaces a stale link atomically.
+    const otherProfile = join(directory, 'other-codex');
+    mkdirSync(otherProfile, { mode: 0o700 });
+    linkCodexLogin(codexHome, otherProfile);
+    expect(readlinkSync(join(codexHome, 'auth.json'))).toBe(join(otherProfile, 'auth.json'));
+  });
+
+  test('refuses relative profileDirectory, same directory, credential-store override, non-private (0755), or symlinked directories', () => {
+    expect(() => linkCodexLogin(join(directory, 'h'), 'relative/profile')).toThrow('absolute path');
+    expect(() => linkCodexLogin(directory, directory)).toThrow('different directories');
+    expect(() =>
+      linkCodexLogin(join(directory, 'h'), directory, 'cli_auth_credentials_store = "keyring"\n'),
+    ).toThrow('cli_auth_credentials_store');
+
+    const shared = join(directory, 'shared');
+    mkdirSync(shared, { mode: 0o755 });
+    chmodSync(shared, 0o755);
+    expect(() => assertPrivateDirectory(shared)).toThrow('0700');
+    expect(() => linkCodexLogin(shared, directory)).toThrow('0700');
+
+    const real = join(directory, 'real');
+    mkdirSync(real, { mode: 0o700 });
+    const link = join(directory, 'link');
+    symlinkSync(real, link);
+    expect(() => assertPrivateDirectory(link)).toThrow('symlink');
+    expect(() => linkCodexLogin(link, directory)).toThrow('symlink');
   });
 });
