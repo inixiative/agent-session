@@ -60,6 +60,7 @@ import {
   type PrimedSnapshot,
   type PrimeSpec,
 } from './primed';
+import { startsNewMessage } from './starts-new-message';
 
 export const IN_SESSION_SERVER = 'foundry-wardens';
 const tool = (name: string) => `mcp__${IN_SESSION_SERVER}__${name}`;
@@ -293,6 +294,7 @@ interface Spare {
   model?: string;
   standby: Usage;
   usage: Usage;
+  usageMessageId?: string;
 }
 
 export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionExtension {
@@ -785,7 +787,8 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
           this._recycle(owner.slice);
       } else {
         const target = owner.member?.deliveredAt ? owner.usage : owner.standby;
-        for (const key of Object.keys(add) as Array<keyof Usage>) target[key] += add[key];
+        if (startsNewMessage(owner, message))
+          for (const key of Object.keys(add) as Array<keyof Usage>) target[key] += add[key];
         if (typeof message?.model === 'string') owner.model = message.model;
       }
     }

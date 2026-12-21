@@ -61,6 +61,7 @@ import {
   type PrimeSpec,
 } from './primed';
 import { buildStrippedEnv } from './process-env';
+import { startsNewMessage } from './starts-new-message';
 
 /** How long a decision reserved on a spare still starting waits for it before fanning out. */
 const RESERVE_START_MS = 2_000;
@@ -122,6 +123,7 @@ interface Member {
   dispatchedAt?: number;
   texts: string[];
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  usageMessageId?: string;
   model?: string;
   violation?: string;
   /** Served by a pre-started spare instead of a fan-out. */
@@ -151,6 +153,7 @@ interface Spare {
   done: boolean;
   /** Its standby turn's usage before its moment. */
   tokens: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  usageMessageId?: string;
   reported?: boolean;
 }
 
@@ -1162,7 +1165,7 @@ export class ClaudeSubagentSessions implements PrimedSessions {
           if (block.type === 'tool_use' && block.name !== MOMENT_TOOL)
             spare.violation = 'tool activity before its moment';
         const usage = message?.usage as Record<string, number> | undefined;
-        if (usage) {
+        if (usage && startsNewMessage(spare, message)) {
           spare.tokens.input += usage.input_tokens ?? 0;
           spare.tokens.output += usage.output_tokens ?? 0;
           spare.tokens.cacheRead += usage.cache_read_input_tokens ?? 0;
@@ -1179,7 +1182,7 @@ export class ClaudeSubagentSessions implements PrimedSessions {
       }
       if (typeof message?.model === 'string') member.model = message.model;
       const usage = message?.usage as Record<string, number> | undefined;
-      if (usage) {
+      if (usage && startsNewMessage(member, message)) {
         member.tokens.input += usage.input_tokens ?? 0;
         member.tokens.output += usage.output_tokens ?? 0;
         member.tokens.cacheRead += usage.cache_read_input_tokens ?? 0;

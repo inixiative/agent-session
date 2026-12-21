@@ -271,25 +271,28 @@ function dispatcherCli(behavior: Behavior = {}) {
             continue;
           }
           setTimeout(() => {
-            const content = behavior.tool?.(prompt)
-              ? [{ type: 'tool_use', id: 'x', name: 'Bash', input: {} }]
-              : [{ type: 'text', text: `decided: ${prompt}` }];
-            io.emit({
-              type: 'assistant',
-              parent_tool_use_id: toolUseId,
-              session_id: sid,
-              message: {
-                role: 'assistant',
-                model: 'claude-test',
-                content,
-                usage: {
-                  input_tokens: 2,
-                  output_tokens: 3,
-                  cache_read_input_tokens: 4000,
-                  cache_creation_input_tokens: 100,
+            const answer = behavior.tool?.(prompt)
+              ? { type: 'tool_use', id: 'x', name: 'Bash', input: {} }
+              : { type: 'text', text: `decided: ${prompt}` };
+            // As the CLI does: one frame per content block, each carrying the message's whole usage.
+            for (const block of [{ type: 'thinking', thinking: '' }, answer])
+              io.emit({
+                type: 'assistant',
+                parent_tool_use_id: toolUseId,
+                session_id: sid,
+                message: {
+                  id: `msg_${toolUseId}`,
+                  role: 'assistant',
+                  model: 'claude-test',
+                  content: [block],
+                  usage: {
+                    input_tokens: 2,
+                    output_tokens: 3,
+                    cache_read_input_tokens: 4000,
+                    cache_creation_input_tokens: 100,
+                  },
                 },
-              },
-            });
+              });
             io.emit({
               type: 'system',
               subtype: 'task_notification',
@@ -366,7 +369,11 @@ describe('ClaudeSubagentSessions', () => {
       'decided: moment for docs',
       'decided: moment for tests',
     ]);
-    expect(a).toMatchObject({ model: 'claude-test', prime: 'warm', tokens: { cacheRead: 4000 } });
+    expect(a).toMatchObject({
+      model: 'claude-test',
+      prime: 'warm',
+      tokens: { input: 2, output: 3, cacheRead: 4000, cacheWrite: 100 },
+    });
     expect(cli.spawns).toHaveLength(1);
     expect(cli.userMessages).toHaveLength(1);
     expect(cli.subagentInputs.sort()).toEqual([

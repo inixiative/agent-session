@@ -206,24 +206,24 @@ function mainCli(behavior: Behavior = {}) {
       } else input = prompt.split('\n\n---\n')[0]!.split('\n').at(-1)!;
       const text = behavior.answer ? behavior.answer(input) : `ANS:${input}`;
       if (text === undefined) return; // holds until stopped
-      io.emit({
-        type: 'assistant',
-        parent_tool_use_id: toolUseId,
-        session_id: 'main',
-        message: {
-          role: 'assistant',
-          model: 'claude-haiku-5-5',
-          content: [
-            {
-              type: 'tool_use',
-              id: `toolu_${++seq}`,
-              name: 'mcp__foundry-wardens__answer',
-              input: {},
-            },
-          ],
-          usage: { input_tokens: 2, output_tokens: 7, cache_read_input_tokens: 300 },
-        },
-      });
+      // As the CLI does: one frame per content block, each carrying the message's whole usage.
+      const answerMessageId = `msg_${++seq}`;
+      for (const block of [
+        { type: 'thinking', thinking: '' },
+        { type: 'tool_use', id: `toolu_${++seq}`, name: 'mcp__foundry-wardens__answer', input: {} },
+      ])
+        io.emit({
+          type: 'assistant',
+          parent_tool_use_id: toolUseId,
+          session_id: 'main',
+          message: {
+            id: answerMessageId,
+            role: 'assistant',
+            model: 'claude-haiku-5-5',
+            content: [block],
+            usage: { input_tokens: 2, output_tokens: 7, cache_read_input_tokens: 300 },
+          },
+        });
       await memberTool(taskId, 'answer', { text });
       return end(taskId, 'completed');
     }
@@ -443,6 +443,8 @@ describe('ClaudeInSessionDecisions', () => {
       'ANS:## Message\nhello c',
     ]);
     expect(results.every((r) => r.prime === 'warm' && r.model === 'claude-haiku-5-5')).toBe(true);
+    // A reply's usage counts once, however many frames carried it.
+    expect(results[0]!.tokens).toEqual({ input: 2, output: 7, cacheRead: 300, cacheWrite: 0 });
     // Used spares were started again.
     await until(() => cli.hookOutputs.length >= started + 3);
     expect(cli.hookOutputs.length).toBe(started + 3);
