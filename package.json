@@ -13,7 +13,9 @@
     "./sign-in": "./src/sign-in.ts"
   },
   "files": [
-    "src"
+    "src",
+    "docs/REFERENCE.md",
+    "docs/session-snapshot.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

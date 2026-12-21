@@ -91,7 +91,7 @@ export const TRANSPORTS: Readonly<Record<TransportKind, TransportDescriptor>> = 
     notes: [
       'Persistent `claude --print --input-format stream-json` process.',
       'textOnly launches with no tools, MCP servers, slash commands or user settings.',
-      'Primed decisions (ClaudePrimedSessions) fork a persisted primed session per cycle with a pre-spawned spare.',
+      'Primed decisions (ClaudePrimedSessions) run each cycle in a fresh session over the cached system prompt with a pre-spawned spare.',
       "interruptNative() and readLimits() use the CLI's stdio control protocol (`interrupt`, `get_usage`).",
       'push() steers: a stream-json user message with `priority: "next"` and a `uuid`, tracked by its `command_lifecycle` frames; one the turn had not taken in when its result came runs as a follow-on result of the same turn, and a stop withdraws it (`cancel_async_message`). Live-verified on claude 2.1.316.',
       'toolGate: true launches with `--permission-prompt-tool stdio` and registers a PreToolUse callback over the control protocol: onToolRequest() gates see every call (`pre-use`, any mode, bypass included; only a deny counts) and the asks the permission mode raises (`permission`, final).',
@@ -181,7 +181,7 @@ export const TRANSPORTS: Readonly<Record<TransportKind, TransportDescriptor>> = 
       billing: 'subscription',
     },
     notes: [
-      'Drives `@anthropic-ai/claude-agent-sdk` query() supplied by the caller; this package keeps zero dependencies.',
+      'Drives `@anthropic-ai/claude-agent-sdk` query() supplied by the caller; this package does not depend on the Agent SDK.',
       "Reuses ClaudeCodeSession's event classification and admission evidence over the SDK message stream.",
       'push() is not wired: whether the SDK stream surfaces `command_lifecycle` (which a steer is tracked by) is unverified.',
     ],
@@ -208,7 +208,7 @@ export const TRANSPORTS: Readonly<Record<TransportKind, TransportDescriptor>> = 
     },
     notes: [
       'Agent Client Protocol v1 (JSON-RPC 2.0 over stdio), serving Antigravity (`agy acp --stdio`) and Gemini CLI (`gemini --acp`).',
-      'start() negotiates `initialize`, records agent capabilities (`loadSession`, `promptCapabilities`, `mcpCapabilities`), opens `session/new` or cold-resumes `session/load` (missing session -> NativeBindingMissingError), and applies initial model/effort via `session/set_config_option` or `session/set_model`.',
+      'start() negotiates `initialize`, records agent capabilities (`loadSession`, `promptCapabilities`, `mcpCapabilities`), opens `session/new` or resumes via `session/resume` / `session/load` (missing session -> NativeBindingMissingError), and applies initial model/effort via `session/set_config_option` or `session/set_model`.',
       'Inbound `session/request_permission` requests route through onToolRequest() gates (`permission`, fail-closed when gated with no handler) or auto-approve under `bypassPermissions`. Other client requests are refused (-32601).',
       'interruptNative() sends `session/cancel` and awaits the in-flight `session/prompt` terminal.',
       'push() steers mid-turn via a concurrent `session/prompt` on agents that support it (`agy acp` >= 1.5.0); non-steering ACP agents return `{ outcome: "ignored", reason }` so callers queue the follow-up.',

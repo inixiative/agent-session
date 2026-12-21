@@ -20,7 +20,7 @@
 
 ## Related
 
-- [docs/transports-pools-routing.md](../docs/transports-pools-routing.md): a pool instance is one
+- [docs/REFERENCE.md](../docs/REFERENCE.md#subscription-pools-routing-limits-and-continuity): a pool instance is one
   login with a `concurrencyLimit`; sessions are opened on it through a lease.
 - Kingdom `docs/SIGNETS.md` § Admission and one-time use: a session-use (one bounded session with its
   own expiry, concurrency and operation limits) is distinct from an operation-use, and "session-use

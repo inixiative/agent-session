@@ -1,11 +1,9 @@
 # Keeping a Claude session across a host restart
 
-A host (Foundry's daemon) can restart without stopping the Claude Code sessions it runs. Each CLI
+A host process can restart without stopping the Claude Code sessions it runs. Each CLI
 is started through a **keeper**: a small detached process that owns the CLI's pipes. When the host
 goes down, the CLI keeps working unwrapped. The new host process reattaches and carries on with
-the same native session. Why: a restart for a Foundry-only change used to stop every running turn
-(Aron, 2026-11-18, R-2026-11-18-05: "turn off the Foundry stuff that wraps it, and let the thread
-run, and then pick it up again").
+the same native session, so restarting the host never stops running turns.
 
 ```
 host ──unix socket── keeper ──pipes── claude CLI
@@ -18,23 +16,54 @@ refuses it.
 ## The sequence
 
 ```ts
+import {
+  attachKeeper,
+  ClaudeCodeSession,
+  type ClaudeSessionSnapshot,
+  type KeeperHandle,
+  type KeeperSubprocess,
+  spawnThroughKeeper,
+  type ToolGate,
+} from '@inixiative/agent-session';
+
+const sessionConfig = { cwd: '/workspaces/billing-api', model: 'sonnet', toolGate: true };
+const stateFile = '/var/run/agent-host/billing-api.json';
+const gate: ToolGate = () => ({ behavior: 'allow' });
+
 // Old host process
 let proc: KeeperSubprocess | undefined;
 const session = new ClaudeCodeSession({
-  ...config,
-  spawn: (cmd, opts) => (proc = spawnThroughKeeper(cmd, opts, { configDir, beatPath })),
+  ...sessionConfig,
+  spawn: (cmd, opts) => {
+    proc = spawnThroughKeeper(cmd, opts, {
+      configDir: '/var/run/agent-host',
+      beatPath: '/var/run/agent-host/beat',
+    });
+    return proc;
+  },
 });
+session.onToolRequest(gate);
+await session.start();
 // ...on restart:
 const snapshot = await session.detach({ orphanDeadlineMs: 10 * 60_000 });
-await Bun.write(path, JSON.stringify({ snapshot, keeper: proc?.keeper }));
+await Bun.write(stateFile, JSON.stringify({ snapshot, keeper: proc?.keeper }));
 
 // New host process
-const { snapshot, keeper } = await Bun.file(path).json();
-const again = await attachKeeper({ socketPath: keeper.socketPath, token: keeper.token });
-const session = ClaudeCodeSession.fromSnapshot(snapshot, config);
-session.onToolRequest(gate);          // gates first: resume raises pending approvals at once
-session.resume(again);
-const result = await session.adoptedTurn; // the turn that was running, if one was
+const saved = (await Bun.file(stateFile).json()) as {
+  snapshot: ClaudeSessionSnapshot;
+  keeper?: KeeperHandle;
+};
+if (saved.keeper) {
+  const again = await attachKeeper({
+    socketPath: saved.keeper.socketPath,
+    token: saved.keeper.token,
+  });
+  const resumed = ClaudeCodeSession.fromSnapshot(saved.snapshot, sessionConfig);
+  resumed.onToolRequest(gate); // gates first: resume raises pending approvals at once
+  resumed.resume(again);
+  const result = await resumed.adoptedTurn; // the turn that was running, if one was
+  console.log(result?.content);
+}
 ```
 
 `detach()`:
@@ -77,11 +106,11 @@ configuration: `fromSnapshot` takes the session's own config again.
 | `liveTasks` | The `task_started` frames of tasks still running. |
 | `pendingControl` | Approvals asked and not answered. |
 | `inflight` | The running turn: `admissionId`, `identity`, `content` so far, `tokens`, `timeout`, its `prompt` and `steers` state, `held` (a result that arrived but was held back), `modelMissing`. |
-| `wake`, `wakeCause` | A turn the CLI started by itself (see the README's wake section). |
+| `wake`, `wakeCause` | A turn the CLI started by itself (see [Subagents and background tasks](./REFERENCE.md#subagents-and-background-tasks)). |
 | `turns`, `totalTokens` | The session's counters. |
 | `baseContextDir` | The private directory holding the session's system-prompt file. |
 
-`tests/fixtures/claude-snapshot.json` pins the key sets for each version. A test fails when the
+In the source repository, `tests/fixtures/claude-snapshot.json` pins the key sets for each version. A test fails when the
 type changes and the fixture doesn't. A released version's entry never changes: a new shape is a
 new version.
 
@@ -103,7 +132,7 @@ One keeper per CLI (`src/keeper/keeper.ts`). It does no session work. The only t
 the subtype of each control request, so it can count the approvals waiting while no host is
 attached. It never answers one.
 
-- **Protocol** (`KEEPER_PROTOCOL = 1`, one JSON object per line, `tests/fixtures/keeper-framing.json`).
+- **Protocol** (`KEEPER_PROTOCOL = 1`, one JSON object per line; pinned in the source repository by `tests/fixtures/keeper-framing.json`).
   The host sends `auth`, `release`, `hold`, `ack`, `in`, `inEnd`, `kill` and `deadline`. The
   keeper sends `hello`, the numbered stream frames `out`, `err` and `exit`, then `inAck`, `held`
   and `refused`.
@@ -131,6 +160,6 @@ the host process that started it.
   approval is answered as usual.
 - Replaying `liveTasks` emits their `started` events again. This is intended: the new owner has
   never seen them.
-- An approval left unanswered holds the CLI's call while no host is attached. Run
+- An approval left unanswered holds the CLI's call while no host is attached. In the source repository, run
   `bun run probe:keeper` against each new CLI version; it checks this and a turn that finishes
   while detached. Passed on Claude Code 2.1.327 (2026-11-18, 20 s away).
