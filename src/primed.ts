@@ -180,13 +180,13 @@ export type PrimedEvent =
     }
   | {
       /**
-       * An in-session builder or dispatcher ended without being asked to. `started` is how many
-       * of its agents had started running: 0 means none did.
+       * An in-session builder or dispatcher ended unasked: not recycled and empty, not during close.
+       * `agentsStarted` is how many of its own agents had started running.
        */
       readonly type: 'starter-ended';
       readonly starter: 'builder' | 'dispatcher';
       readonly status: string;
-      readonly started: number;
+      readonly agentsStarted: number;
     };
 
 export interface PrimedSnapshot {

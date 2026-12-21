@@ -530,7 +530,7 @@ describe('ClaudeInSessionDecisions', () => {
     cli.endTask('root2');
     await until(() => cli.results.length === 2 && host.serving());
     expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
-      { type: 'starter-ended', starter: 'builder', status: 'completed', started: 2 },
+      { type: 'starter-ended', starter: 'builder', status: 'completed', agentsStarted: 2 },
     ]);
     const roots = [...cli.tasks.values()].filter((t) => t.type === 'foundry-root');
     // The first builder is the same task; the second was replaced under a new token.
@@ -1254,7 +1254,7 @@ describe('ClaudeInSessionDecisions', () => {
     cli.endTask('g1');
     await until(() => events.some((e) => e.type === 'starter-ended'));
     expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
-      { type: 'starter-ended', starter: 'dispatcher', status: 'completed', started: 2 },
+      { type: 'starter-ended', starter: 'dispatcher', status: 'completed', agentsStarted: 2 },
     ]);
   });
 
@@ -1272,7 +1272,7 @@ describe('ClaudeInSessionDecisions', () => {
     await until(() => cli.hookOutputs.filter((h) => h.type === 'foundry-dispatch').length === 2);
     await tick(20);
     expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
-      { type: 'starter-ended', starter: 'dispatcher', status: 'completed', started: 2 },
+      { type: 'starter-ended', starter: 'dispatcher', status: 'completed', agentsStarted: 2 },
     ]);
     expect(cli.hookOutputs.filter((h) => h.type === 'foundry-warden').length).toBe(2);
     expect(host.snapshot().capacity).toMatchObject({ orphans: 2, orphanedOut: false });
@@ -1347,7 +1347,7 @@ describe('ClaudeInSessionDecisions', () => {
     cli.endTask('root');
     await until(() => host.setup.status === 'ready');
     expect(events.filter((e) => e.type === 'starter-ended')).toEqual([
-      { type: 'starter-ended', starter: 'builder', status: 'completed', started: 0 },
+      { type: 'starter-ended', starter: 'builder', status: 'completed', agentsStarted: 0 },
     ]);
   });
 

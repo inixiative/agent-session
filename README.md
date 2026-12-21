@@ -288,11 +288,11 @@ const result = await decisions.decide(spec, { input, standby });
   failure, never its role's. Why: a member that died on arrival was replaced
   with no bound (a test stand-in looped on it and took 23 GB, 2026-11-19).
 - **A starter that ends unasked is reported.** A builder or dispatcher that
-  ends while the host still wanted it emits `starter-ended` (`starter`,
-  `status`, `started`; `started: 0` means no agent of its own ever started).
-  A dispatcher recycled at its bound, once drained, and a closing host emit
-  none. Why: a starter that refused its instructions was replaced silently, so
-  a chorus that never came up looked like a slow one (2026-12-20).
+  ends unasked (not recycled and empty, not during close) emits
+  `starter-ended` with which of the two it was, its `status` and
+  `agentsStarted`, the number of its own agents that had started running.
+  Why: a starter that ended without starting anything was replaced silently,
+  so a chorus that never came up looked like a slow one (2026-12-20).
 - **Held only.** A decision with `heldOnly` never starts a member: with no
   spare holding its standby, or if the held one is lost before delivery, it
   is refused unsent (`DecisionError`, `not-held`, `not-dispatched`). A caller that

@@ -226,7 +226,7 @@ interface Starter {
   /** A dispatcher's builder: the root that started it and starts its next generation. */
   root?: Starter;
   /** Agents of its own that started running: a builder's dispatchers, a dispatcher's members. */
-  started: number;
+  agentsStarted: number;
   stopping?: boolean;
   ended?: boolean;
   /** A dispatcher whose line went out to the root. */
@@ -728,7 +728,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       if (!owner) return false;
       if (raw.subtype === 'task_started' && taskId) {
         const startedBy = 'kind' in owner ? owner.root : owner.gen;
-        if (startedBy && !owner.taskId) startedBy.started += 1;
+        if (startedBy && !owner.taskId) startedBy.agentsStarted += 1;
         owner.taskId = taskId;
         if (owner === this._roots[0]) this._rootStartedAt = Date.now();
         if ('kind' in owner && owner.kind === 'dispatch') {
@@ -1046,7 +1046,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
 
   private _newRoot(): Starter {
     const token = rootToken(this._rootSeq++);
-    return { token, kind: 'root', prompt: STARTER(token), lines: [], context: 0, started: 0 };
+    return { token, kind: 'root', prompt: STARTER(token), lines: [], context: 0, agentsStarted: 0 };
   }
 
   private _armSetupDeadline(): void {
@@ -1138,7 +1138,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       prompt: STARTER(token),
       lines: [],
       context: 0,
-      started: 0,
+      agentsStarted: 0,
       slice,
     };
     // A slice keeps its builder for good, so a builder's share never moves.
@@ -1534,6 +1534,15 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
     });
   }
 
+  private _emitStarterEnded(ended: Starter, status: string): void {
+    this._emit({
+      type: 'starter-ended',
+      starter: ended.kind === 'root' ? 'builder' : 'dispatcher',
+      status,
+      agentsStarted: ended.agentsStarted,
+    });
+  }
+
   /** A task of ours ended. */
   private _ended(owner: Starter | Spare, status: string): void {
     if ('kind' in owner) {
@@ -1541,12 +1550,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       owner.next = undefined;
       if (owner.kind === 'root') {
         if (this._closed || !this._roots.includes(owner)) return;
-        this._emit({
-          type: 'starter-ended',
-          starter: 'builder',
-          status,
-          started: owner.started,
-        });
+        this._emitStarterEnded(owner, status);
         this._rebuildBuilder(owner);
         return;
       }
@@ -1562,12 +1566,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       )
         this._newGeneration(owner.slice);
       if (!planned && !this._closed) {
-        this._emit({
-          type: 'starter-ended',
-          starter: 'dispatcher',
-          status,
-          started: owner.started,
-        });
+        this._emitStarterEnded(owner, status);
         for (const spare of this._spares.values())
           if (spare.gen === owner && !spare.done) this._orphan(spare);
       }
