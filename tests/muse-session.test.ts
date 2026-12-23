@@ -38,7 +38,7 @@ const open = (fake: FakeMuse, config: MuseSessionConfig = {}) => {
 const kinds = (events: readonly SessionEvent[]) => events.map((e) => e.kind);
 
 // ---------------------------------------------------------------------------
-// The live recording (muse 1.5.1, 2026-12-20, `bun scripts/record-muse.ts`): a
+// The live recording (muse 1.5.4, 2026-12-23, `bun scripts/record-muse.ts`): a
 // supervised turn that ran `echo probe-ok` (one shell stage), then
 // `curl -sI https://example.com | head -1` (two stages and a network approval). Replayed frame by frame; an approval frame
 // waits for this client's decision, as the host did.
@@ -223,7 +223,7 @@ describe('MuseSession on the recorded supervised turn', () => {
       approval: { kind: 'network', host: 'example.com', port: 443, protocol: 'https' },
     });
     expect(gated.every((g) => g.admissionId === done.admissionId)).toBe(true);
-    expect(gated[0]!.callId).toBe('call_01a296598cdc7085b2ba3d7ec081d74f');
+    expect(gated[0]!.callId).toBe('call_01a2a37d06da729197f6ff363154bf61');
     const decisions = fake.requests.filter((r) => r.method === 'approval/decide');
     expect(decisions.map((d) => d.params!.choiceId)).toEqual([
       'allow_once',
@@ -244,12 +244,15 @@ describe('MuseSession on the recorded supervised turn', () => {
     expect(done.rpcOutcome).toBe('resolved');
     const turnKinds = kinds(done.events).filter((k) => k !== 'native_status');
     expect(turnKinds).toEqual([
+      'text_delta',
+      'text',
       'usage',
       'tool_use',
       'tool_result',
       'usage',
       'tool_use',
       'tool_result',
+      'text_delta',
       'text_delta',
       'text_delta',
       'text',
@@ -259,7 +262,7 @@ describe('MuseSession on the recorded supervised turn', () => {
     const use = done.events.find((e) => e.kind === 'tool_use')!;
     expect(use).toMatchObject({
       toolName: 'bash',
-      callId: 'call_01a296598cdc7085b2ba3d7ec081d74f',
+      callId: 'call_01a2a37d06da729197f6ff363154bf61',
       toolInput: { command: 'echo probe-ok' },
     });
     const uses = done.events.filter((e) => e.kind === 'tool_use');
@@ -269,23 +272,23 @@ describe('MuseSession on the recorded supervised turn', () => {
     });
     const results = done.events.filter((e) => e.kind === 'tool_result');
     expect(results.map((r) => r.toolError)).toEqual([false, false]);
-    expect(results[0]!.toolOutput).toContain('"exit_code": 0');
+    expect(JSON.parse(results[0]!.toolOutput!)).toMatchObject({ exit_code: 0 });
     expect(results[1]!.toolOutput).toContain('HTTP/1.1 200');
     expect(done.events.filter((e) => e.unattributedReason === 'unrecognized-event')).toEqual([]);
     // Input excludes cache reads; the turn total is the sum of the three requests.
     expect(done.events.filter((e) => e.kind === 'usage').map((e) => e.tokens)).toEqual([
-      expect.objectContaining({ input: 37795, output: 143, cacheRead: 0, thinking: 75 }),
-      expect.objectContaining({ input: 278, output: 86, cacheRead: 37748, thinking: 6 }),
-      expect.objectContaining({ input: 460, output: 27, cacheRead: 37748, thinking: 6 }),
+      expect.objectContaining({ input: 37928, output: 204, cacheRead: 0, thinking: 116 }),
+      expect.objectContaining({ input: 451, output: 86, cacheRead: 37748, thinking: 6 }),
+      expect.objectContaining({ input: 612, output: 63, cacheRead: 37748, thinking: 42 }),
     ]);
     expect(done.tokens).toEqual({
-      input: 38533,
-      output: 256,
+      input: 38991,
+      output: 353,
       cacheRead: 75496,
       cacheWrite: 0,
-      thinking: 87,
+      thinking: 164,
     });
-    expect(session.totalTokens).toEqual({ input: 38533, output: 256 });
+    expect(session.totalTokens).toEqual({ input: 38991, output: 353 });
     expect(session.turns).toBe(1);
 
     // usage/changed: account limits, never part of the admission.
@@ -296,7 +299,7 @@ describe('MuseSession on the recorded supervised turn', () => {
       runtime: 'muse',
       windows: [
         { id: 'window', usedPercent: 3, windowMinutes: 300 },
-        { id: 'weekly', usedPercent: 1, windowMinutes: 10_080 },
+        { id: 'weekly', usedPercent: 12, windowMinutes: 10_080 },
       ],
     });
     expect(limit.limits?.plan).toBeUndefined();
@@ -339,7 +342,7 @@ describe('MuseSession on the recorded supervised turn', () => {
     expect(await session.readLimits()).toMatchObject({
       runtime: 'muse',
       source: 'poll',
-      windows: [{ id: 'window', usedPercent: 3, resetsAt: 1797836777000 }, { id: 'weekly' }],
+      windows: [{ id: 'window', usedPercent: 3, resetsAt: 1798057206000 }, { id: 'weekly' }],
     });
     fake.handlers['usage/read'] = () => ({});
     expect(await session.readLimits()).toBeUndefined();
