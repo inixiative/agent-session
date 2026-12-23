@@ -1,6 +1,6 @@
 # @inixiative/agent-session technical reference
 
-> Full reference manual for [`@inixiative/agent-session`](../README.md) (`v0.31.0`). Start with the [README](../README.md) for the guided overview and [session-snapshot.md](./session-snapshot.md) for the host-restart keeper protocol.
+> Full reference manual for [`@inixiative/agent-session`](../README.md) (`v0.31.1`). Start with the [README](../README.md) for the guided overview and [session-snapshot.md](./session-snapshot.md) for the host-restart keeper protocol.
 
 ## Transports and capabilities
 

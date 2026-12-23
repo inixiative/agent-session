@@ -315,7 +315,7 @@ if (tokens.refreshToken) writeAntigravityLogin('/var/run/agy-home', tokens.refre
 - [`@inixiative/secret-scratch`](https://github.com/inixiative/secret-scratch) supplies `SecretScratchPad`, `privatePathGate`, and `privatePathDenial`, which plug directly into `HarnessSession.onToolRequest` to keep lifted secret files unreadable by the agent.
 - [`Foundry`](https://github.com/inixiative/foundry) runs its agent threads, tool gates, and primed middleware decisions on `@inixiative/agent-session`.
 
-**Footprint (`v0.31.0`):** 21,953 lines (812 KB) of production TypeScript across 37 files in `src/`; 18,853 lines (696 KB) across 39 TypeScript files in `tests/` (620 tests, 4,986 assertions across 34 test files).
+**Footprint (`v0.31.1`):** 21,953 lines (812 KB) of production TypeScript across 37 files in `src/`; 18,853 lines (696 KB) across 39 TypeScript files in `tests/` (620 tests, 4,986 assertions across 34 test files).
 
 ## License
 
