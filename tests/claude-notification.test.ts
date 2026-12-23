@@ -16,9 +16,13 @@ const frames = readFileSync(
   .split('\n')
   .map((line) => JSON.parse(line) as Frame);
 
-/** `manualSecond`: the second message gets no recorded answer; the test emits its frames. */
-function replay({ manualSecond = false } = {}) {
+/**
+ * `manualSecond`: the second message gets no recorded answer; the test emits its frames.
+ * `manualWake`: the first message's answer stops at its own end, before the notification's turn.
+ */
+function replay({ manualSecond = false, manualWake = false } = {}) {
   const secondAt = frames.findIndex((f) => f.__marker === 'prompt-2-written');
+  const firstEnd = manualWake ? frames.findIndex((f) => f.state === 'completed') + 1 : secondAt;
   const stdin: Frame[] = [];
   const controls: Frame[] = [];
   let out!: ReadableStreamDefaultController<Uint8Array>;
@@ -49,7 +53,7 @@ function replay({ manualSecond = false } = {}) {
           stdin.push(message);
           const uuid = message.uuid as string;
           if (stdin.length === 1)
-            queueMicrotask(() => emitRange(0, secondAt, '__PROMPT_1__', uuid));
+            queueMicrotask(() => emitRange(0, firstEnd, '__PROMPT_1__', uuid));
           else if (!manualSecond)
             queueMicrotask(() => emitRange(secondAt + 1, frames.length, '__PROMPT_2__', uuid));
         }
@@ -159,13 +163,13 @@ describe('Claude turns of its own (a task notification)', () => {
   });
 
   test('a lone result with no turn open, or a frame before the CLI names its messages, opens nothing', async () => {
-    const { session, emit } = replay();
+    const { session, emit } = replay({ manualWake: true });
     await session.start();
     emit(18);
     await settle();
     expect(session.events.some((e) => e.correlation === 'native-turn')).toBe(false);
     await session.send('start the background task');
-    emit(11, 20);
+    emit(20);
     await settle();
     expect(session.events.some((e) => e.correlation === 'native-turn')).toBe(false);
     session.kill();
@@ -197,6 +201,38 @@ describe('Claude turns of its own (a task notification)', () => {
     session.kill();
   });
 
+  test("the turn the CLI starts is open from the CLI's own start, before the model speaks", async () => {
+    const { session, emit } = replay({ manualWake: true });
+    await session.start();
+    await session.send('start the background task');
+    const wakes = () =>
+      session.events.flatMap((e) =>
+        e.task?.taskType === 'claude-wake' ? [[e.task.phase, e.task.taskId]] : [],
+      );
+    emit(13);
+    await settle();
+    expect(wakes()).toEqual([]);
+    emit(15);
+    await settle();
+    const [started] = wakes();
+    expect(started?.[0]).toBe('started');
+    emit(18, 19, 20);
+    await settle();
+    expect(wakes()).toEqual([started!, ['ended', started![1]!]]);
+    session.kill();
+  });
+
+  test('what a killed process had left to say opens no turn', async () => {
+    const { session, emit } = replay({ manualWake: true });
+    await session.start();
+    await session.send('start the background task');
+    emit(13, 15, 18);
+    session.kill();
+    await settle();
+    expect(session.events.some((e) => e.kind === 'session_end')).toBe(true);
+    expect(session.events.some((e) => e.correlation === 'native-turn')).toBe(false);
+  });
+
   test('a session that ends mid-turn ends the turn the CLI started', async () => {
     const { session, emit } = replay();
     await session.start();
@@ -210,6 +246,7 @@ describe('Claude turns of its own (a task notification)', () => {
     expect(ended).toHaveLength(1);
     expect(ended[0]?.task?.status).toBe('killed');
   });
+
   test('two turns the CLI starts in a row are two turns, each with its own cause', async () => {
     const { session, emit } = replay();
     await session.start();

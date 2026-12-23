@@ -1827,6 +1827,9 @@ export class ClaudeCodeSession implements HarnessSession {
     // Foreign bindings were already refused above and cannot invalidate this owner.
     if (raw.type === 'system' && raw.subtype === 'init') {
       this._unattributed(raw, 'session-configuration');
+      // The CLI sends one as it starts each turn: with no message of ours running, the turn is its own.
+      const turn = this._inflight;
+      if ((!turn || this._promptWaiting(turn)) && this._wakeOpens(turn, raw)) this._openWake(raw);
       return;
     }
     if (raw.type === 'system' && raw.subtype === 'compact_boundary') {
@@ -2358,13 +2361,14 @@ export class ClaudeCodeSession implements HarnessSession {
 
   /**
    * Whether a frame no admission owns is (or opens) a turn the CLI started itself: none of this
-   * session's messages is running (`turn`'s own may wait), and only the model speaking opens one
-   * (a lone result or a session's status frame opens nothing).
+   * session's messages is running (`turn`'s own may wait), and only the turn's `init` or the model
+   * speaking opens one (a lone result or a session's status frame opens nothing). What a killed
+   * process had left to say opens none: nothing could end it after `session_end`.
    */
   private _wakeOpens(turn: QueuedTurn | null, raw: Record<string, unknown>): boolean {
     if (this._wake) return true;
-    if (!this._promptLifecycleSeen || this._steerUuids.size || raw.type !== 'assistant')
-      return false;
+    if (this._endEmitted || !this._promptLifecycleSeen || this._steerUuids.size) return false;
+    if (raw.type !== 'assistant' && raw.subtype !== 'init') return false;
     for (const uuid of this._promptUuids) if (uuid !== turn?.prompt?.uuid) return false;
     return true;
   }
@@ -2375,16 +2379,7 @@ export class ClaudeCodeSession implements HarnessSession {
    * a minted id, described by what last ended in the background, and ended by its result.
    */
   private _wakeFrame(raw: Record<string, unknown>): void {
-    if (!this._wake) {
-      this._wake = {
-        id: Bun.randomUUIDv7(),
-        nativeSessionId:
-          typeof raw.session_id === 'string' ? raw.session_id : this._externalSessionId,
-      };
-      const description = this._wakeCause;
-      this._wakeCause = undefined;
-      this._emit(this._wakeLifecycle('started', description ? { description } : {}));
-    }
+    this._openWake(raw);
     const base = this._wakeBase();
     const message = raw.message as Record<string, unknown> | undefined;
     const messageId = typeof message?.id === 'string' ? message.id : undefined;
@@ -2411,6 +2406,18 @@ export class ClaudeCodeSession implements HarnessSession {
       ...(reason ? { reason } : {}),
       ...(text ? { summary: text } : {}),
     });
+  }
+
+  private _openWake(raw: Record<string, unknown>): void {
+    if (this._wake) return;
+    this._wake = {
+      id: Bun.randomUUIDv7(),
+      nativeSessionId:
+        typeof raw.session_id === 'string' ? raw.session_id : this._externalSessionId,
+    };
+    const description = this._wakeCause;
+    this._wakeCause = undefined;
+    this._emit(this._wakeLifecycle('started', description ? { description } : {}));
   }
 
   private _wakeBase() {
