@@ -821,6 +821,61 @@ describe('Codex app-server approvals', () => {
     await pending;
   });
 
+  test("edits, searches and a helper agent's own calls all reach the event stream", async () => {
+    const c = codex();
+    await c.session.start();
+    const pending = c.session.send('work');
+    await tick(10);
+    const item = (
+      method: 'started' | 'completed',
+      value: Record<string, unknown>,
+      threadId = c.threadId,
+      turnId = 'turn-1',
+    ) => c.fake.io.emit({ method: `item/${method}`, params: { threadId, turnId, item: value } });
+    const edit = {
+      type: 'fileChange',
+      id: 'edit',
+      changes: [{ path: '/work/a.ts', kind: { type: 'add' }, diff: 'a\n' }],
+    };
+    item('started', { ...edit, status: 'inProgress' });
+    item('completed', { ...edit, status: 'completed' });
+    item('started', { type: 'webSearch', id: 'search', query: '', action: null });
+    item('completed', { type: 'webSearch', id: 'search', query: 'heron', action: null });
+    item('completed', { type: 'brandNewTool', id: 'new' });
+    item('started', {
+      type: 'subAgentActivity',
+      id: 'spawn',
+      kind: 'started',
+      agentThreadId: 'child',
+      agentPath: '/root/reader',
+    });
+    const command = { type: 'commandExecution', id: 'cat', command: 'cat note.txt' };
+    item('started', { ...command, status: 'inProgress' }, 'child', 'child-turn');
+    item(
+      'completed',
+      { ...command, status: 'completed', exitCode: 1, aggregatedOutput: 'missing' },
+      'child',
+      'child-turn',
+    );
+    await tick(10);
+    c.finish();
+    const result = await pending;
+    expect(
+      c.session.events
+        .filter(({ kind }) => kind === 'tool_use')
+        .map(({ toolName, unattributedReason }) => [toolName, unattributedReason]),
+    ).toEqual([
+      ['apply_patch', undefined],
+      ['web_search', undefined],
+      ['unrecognized', undefined],
+      ['shell', 'subagent'],
+    ]);
+    const ends = c.session.events.filter(({ kind }) => kind === 'tool_result');
+    expect(ends.map(({ toolError }) => toolError)).toEqual([false, false, false, true]);
+    expect(ends[1]?.toolOutput).toContain('heron');
+    expect(result.events.some(({ parentToolUseId }) => parentToolUseId)).toBe(false);
+  });
+
   test('with no gate an approval is declined; other server requests stay refused', async () => {
     const c = codex(codexPermissions('default'));
     await c.session.start();

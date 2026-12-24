@@ -1659,7 +1659,30 @@ export class CodexAppServerSession implements HarnessSession {
       if (item.type === 'fileChange') {
         if (method === 'item/started') this._fileChanges.set(itemId, fileChanges(item.changes));
         else this._fileChanges.delete(itemId);
-        return unowned('unrecognized-event');
+      }
+      if (item.type === 'subAgentActivity') {
+        // How Codex names a sub-agent's thread since it stopped naming it on `spawnAgent`.
+        const child = item.agentThreadId;
+        if (typeof child !== 'string' || !child) return unowned('unrecognized-event');
+        const known = this._children.get(child);
+        if (known || item.kind !== 'started') return status();
+        this._children.set(child, itemId);
+        return [
+          {
+            ...identity,
+            kind: 'subagent',
+            timestamp: Date.now(),
+            subagent: {
+              phase: 'started',
+              taskId: child,
+              toolUseId: itemId,
+              agentType: 'spawnAgent',
+              depth: 1,
+              backgrounded: true,
+              ...(typeof item.agentPath === 'string' ? { description: item.agentPath } : {}),
+            },
+          },
+        ];
       }
       if (item.type === 'collabAgentToolCall') {
         // A sub-agent this turn spawned (its thread is named once known, on start or completion),
@@ -1819,16 +1842,24 @@ export class CodexAppServerSession implements HarnessSession {
           },
         ];
       }
-      // Reasoning and unsupported items retain safe identity/type diagnostics only.
-      return unowned('unrecognized-event');
+      const tool = codexTool(item);
+      // The conversation's own items (reasoning, a plan) keep identity and type only.
+      if (!tool) return unowned('unrecognized-event');
+      const prior = this._items.get(itemId);
+      if (method === 'item/started' ? prior : prior?.completed) return unowned('duplicate-tool');
+      this._items.set(itemId, { type: item.type, completed: method === 'item/completed' });
+      return codexToolEvents(method, item, tool, !prior).map((event) => ({
+        ...identity,
+        ...event,
+      }));
     }
     return method === 'turn/started' ? status() : unowned('unrecognized-event');
   }
 
   /**
    * A spawned sub-agent's thread, outside any admission of this session: its final messages as
-   * text and its turns' ends as lifecycle, tagged with the spawning item. Anything else stays a
-   * diagnostic, tagged the same way.
+   * text, its tool calls, and its turns' ends as lifecycle, tagged with the spawning item. Anything
+   * else stays a diagnostic, tagged the same way.
    */
   private _childEvents(
     method: string,
@@ -1846,6 +1877,17 @@ export class CodexAppServerSession implements HarnessSession {
       typeof item.text === 'string'
     )
       return [{ ...base, kind: 'text', text: item.text }];
+    const tool = item && /^item\/(started|completed)$/.test(method) ? codexTool(item) : undefined;
+    if (item && tool) {
+      const itemId = typeof item.id === 'string' ? item.id : undefined;
+      const unseen = !!itemId && !this._items.has(itemId);
+      if (itemId) this._items.set(itemId, { type: String(item.type), completed: false });
+      return codexToolEvents(method, item, tool, unseen).map((event) => ({
+        ...base,
+        ...(itemId ? { itemId } : {}),
+        ...event,
+      }));
+    }
     if (method === 'turn/completed' && turn && turn.status !== 'inProgress')
       return [
         {
@@ -1939,6 +1981,85 @@ function fileChanges(value: unknown): readonly CodexFileChange[] {
     });
   }
   return out;
+}
+
+/** Items that are the conversation, or a helper agent's lifecycle. Every other item is a tool. */
+const CODEX_CONVERSATION_ITEMS: ReadonlySet<unknown> = new Set([
+  'userMessage',
+  'hookPrompt',
+  'agentMessage',
+  'plan',
+  'reasoning',
+  'enteredReviewMode',
+  'exitedReviewMode',
+  'contextCompaction',
+  'collabAgentToolCall',
+  'subAgentActivity',
+]);
+
+type CodexTool = Pick<
+  SessionEvent,
+  'toolName' | 'toolServer' | 'toolMethod' | 'toolInput' | 'toolInputOmitted'
+>;
+
+/** The tool call an item is. A type Codex adds later still shows, unnamed. */
+function codexTool(item: Record<string, unknown>): CodexTool | undefined {
+  if (typeof item.type !== 'string' || CODEX_CONVERSATION_ITEMS.has(item.type)) return undefined;
+  switch (item.type) {
+    case 'commandExecution':
+      return { toolName: 'shell', toolInput: { command: String(item.command ?? '') } };
+    case 'fileChange':
+      return { toolName: 'apply_patch', toolInput: { changes: fileChanges(item.changes) } };
+    case 'webSearch':
+      return { toolName: 'web_search', toolInput: { query: String(item.query ?? '') } };
+    case 'imageView':
+      return { toolName: 'view_image', toolInput: { path: String(item.path ?? '') } };
+    case 'mcpToolCall':
+      return {
+        toolName: `mcp__${item.server}__${item.tool}`,
+        toolServer: String(item.server),
+        toolMethod: String(item.tool),
+        ...publicMcpArguments(item.arguments),
+      };
+    case 'dynamicToolCall':
+      return { toolName: String(item.tool), ...publicMcpArguments(item.arguments) };
+    case 'imageGeneration':
+      return { toolName: 'image_generation', toolInputOmitted: 'Not read' };
+    case 'sleep':
+      return { toolName: 'sleep', toolInput: {} };
+    default:
+      return { toolName: 'unrecognized', toolInputOmitted: 'Not a tool this package reads' };
+  }
+}
+
+/** A tool item's start and end. One first seen at its end still gives its call. */
+function codexToolEvents(
+  method: string,
+  item: Record<string, unknown>,
+  tool: CodexTool,
+  unseen: boolean,
+): SessionEvent[] {
+  const timestamp = Date.now();
+  const call: SessionEvent = { kind: 'tool_use', timestamp, ...tool };
+  if (method === 'item/started') return [call];
+  const { toolInput: _input, toolInputOmitted: _omitted, ...name } = tool;
+  const output =
+    item.type === 'webSearch'
+      ? // why: Codex starts a search with an empty query and names it only at its end.
+        JSON.stringify({ query: item.query, action: item.action })
+      : typeof item.aggregatedOutput === 'string'
+        ? item.aggregatedOutput
+        : undefined;
+  const result: SessionEvent = {
+    kind: 'tool_result',
+    timestamp,
+    ...name,
+    ...(output === undefined ? { toolOutputOmitted: true } : { toolOutput: output }),
+    toolError:
+      ['failed', 'declined'].includes(String(item.status)) ||
+      (typeof item.exitCode === 'number' && item.exitCode !== 0),
+  };
+  return unseen ? [call, result] : [result];
 }
 
 function publicMcpArguments(value: unknown): Pick<SessionEvent, 'toolInput' | 'toolInputOmitted'> {

@@ -190,7 +190,7 @@ export const TRANSPORTS: Readonly<Record<TransportKind, TransportDescriptor>> = 
     kind: 'acp',
     runtime: 'external',
     status: 'implemented',
-    verified: 'controlled',
+    verified: 'live',
     capabilities: {
       resume: 'native',
       fork: 'none',
@@ -213,7 +213,7 @@ export const TRANSPORTS: Readonly<Record<TransportKind, TransportDescriptor>> = 
       'interruptNative() sends `session/cancel` and awaits the in-flight `session/prompt` terminal.',
       'push() steers mid-turn via a concurrent `session/prompt` on agents that support it (`agy acp` >= 1.5.0); non-steering ACP agents return `{ outcome: "ignored", reason }` so callers queue the follow-up.',
       'Images go in `session/prompt` as base64 `image` content blocks when the agent advertises `promptCapabilities.image`.',
-      'Verified with controlled fake-ACP-server subprocess tests (not yet live-recorded against agy/gemini).',
+      'Live-verified on agy 1.6.4, 2026-12-24 (not recorded): start, a turn, token usage, reads, writes, edits and commands in the event stream, writes and commands at the gate. Reads and the built-in web search never ask the gate. Resume, steer, interrupt and `gemini --acp` are covered by fake-server tests only.',
     ],
   },
   api: {

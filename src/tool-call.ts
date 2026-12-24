@@ -1,0 +1,126 @@
+import type { SessionEvent } from './harness-session';
+
+/** What a tool call does, whichever agent made it. The native name and input stay on the event. */
+export type ToolCall =
+  | { readonly kind: 'command'; readonly command: string }
+  | { readonly kind: 'read'; readonly paths: readonly string[] }
+  | { readonly kind: 'search'; readonly pattern: string; readonly paths: readonly string[] }
+  | {
+      readonly kind: 'write';
+      readonly files: readonly { readonly path: string; readonly text: string }[];
+    }
+  /** The provider's own web access: a search, or a page it fetched. */
+  | { readonly kind: 'web' }
+  /** It asked the person something. */
+  | { readonly kind: 'ask'; readonly questions: readonly string[] }
+  | { readonly kind: 'mcp'; readonly server: string; readonly method: string }
+  /** Its own bookkeeping: a to-do list, a wait, a helper agent whose calls have events of their own. */
+  | { readonly kind: 'internal' }
+  /** A tool this package does not know. A check that must see everything refuses the run. */
+  | { readonly kind: 'unknown' };
+
+type Input = Readonly<Record<string, unknown>>;
+type Reader = (input: Input) => ToolCall;
+
+const texts = (...values: unknown[]) =>
+  values.filter((value): value is string => typeof value === 'string' && value !== '');
+const text = (value: unknown) => (typeof value === 'string' ? value : '');
+const records = (value: unknown): Input[] =>
+  Array.isArray(value)
+    ? value.filter((entry): entry is Input => entry !== null && typeof entry === 'object')
+    : [];
+
+const command =
+  (field: string): Reader =>
+  (input) => ({ kind: 'command', command: text(input[field]) });
+const read =
+  (field: string): Reader =>
+  (input) => ({ kind: 'read', paths: texts(input[field]) });
+const write =
+  (path: string, field: string): Reader =>
+  (input) => ({ kind: 'write', files: [{ path: text(input[path]), text: text(input[field]) }] });
+const search: Reader = (input) => ({
+  kind: 'search',
+  pattern: text(input.pattern),
+  paths: texts(input.path),
+});
+const ask: Reader = (input) => ({
+  kind: 'ask',
+  questions: texts(...records(input.questions).map(({ question }) => question)),
+});
+const web: Reader = () => ({ kind: 'web' });
+const internal: Reader = () => ({ kind: 'internal' });
+
+const claude: Record<string, Reader> = {
+  Bash: command('command'),
+  Monitor: command('command'),
+  Read: read('file_path'),
+  Glob: search,
+  Grep: search,
+  Write: write('file_path', 'content'),
+  Edit: write('file_path', 'new_string'),
+  NotebookEdit: write('notebook_path', 'new_source'),
+  WebFetch: web,
+  WebSearch: web,
+  AskUserQuestion: ask,
+  ...Object.fromEntries(
+    [
+      'Agent',
+      'BashOutput',
+      'EnterPlanMode',
+      'ExitPlanMode',
+      'KillShell',
+      'ListAgents',
+      'SendMessage',
+      'Skill',
+      'Task',
+      'TaskCreate',
+      'TaskGet',
+      'TaskList',
+      'TaskOutput',
+      'TaskStop',
+      'TaskUpdate',
+      'TodoWrite',
+      'ToolSearch',
+    ].map((name) => [name, internal]),
+  ),
+};
+
+const codex: Record<string, Reader> = {
+  shell: command('command'),
+  view_image: read('path'),
+  image_generation: internal,
+  web_search: web,
+  sleep: internal,
+  apply_patch: (input) => ({
+    kind: 'write',
+    files: records(input.changes).map(({ path, diff }) => ({
+      path: text(path),
+      text: text(diff),
+    })),
+  }),
+};
+
+const gemini: Record<string, Reader> = {
+  run_command: command('CommandLine'),
+  read_file: read('Path'),
+  write_file: write('Path', 'Content'),
+  edit_file: write('Path', 'Replacement'),
+  search_web: web,
+  ask_question: ask,
+  manage_task: internal,
+  update_steps: internal,
+};
+
+// why: no two agents share a tool name, so the name alone says whose it is.
+const readers = new Map(Object.entries({ ...claude, ...codex, ...gemini }));
+
+/** The call a `tool_use` event carries; undefined for any other event. */
+export function toolCallOf(
+  event: Pick<SessionEvent, 'kind' | 'toolName' | 'toolInput' | 'toolServer' | 'toolMethod'>,
+): ToolCall | undefined {
+  if (event.kind !== 'tool_use') return undefined;
+  const { toolServer, toolMethod } = event;
+  if (toolServer && toolMethod) return { kind: 'mcp', server: toolServer, method: toolMethod };
+  return readers.get(event.toolName ?? '')?.(event.toolInput ?? {}) ?? { kind: 'unknown' };
+}

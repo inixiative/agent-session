@@ -36,6 +36,19 @@ export {
   type GeminiCliAcpLaunchOptions,
   geminiCliAcpLaunch,
 } from './acp-session';
+// One way to run a coding agent, whosever model it is.
+export {
+  type AgentHome,
+  type AgentLaunch,
+  type AgentLogin,
+  type AgentOptions,
+  type AgentRuntime,
+  agentAddresses,
+  agentBinary,
+  agentLaunch,
+  createAgentSession,
+  writeAgentHome,
+} from './agent';
 // Claude through the Agent SDK (caller supplies `query`; zero dependencies here).
 export {
   type ClaudeAgentSdkCanUseTool,
@@ -225,6 +238,8 @@ export {
   type SignInTokens,
   startSignIn,
 } from './sign-in';
+// What a tool call does, whichever agent made it.
+export { type ToolCall, toolCallOf } from './tool-call';
 // Transports: how a session reaches its model, with declared capabilities.
 export {
   TRANSPORTS,

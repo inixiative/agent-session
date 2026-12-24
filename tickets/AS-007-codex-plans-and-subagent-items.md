@@ -1,6 +1,6 @@
 # AS-007: Codex plans and collab sub-agent items
 
-**Status:** Proposed (not built)
+**Status:** Part 2 built 2026-12-24 (a sub-agent's tool calls, and Codex's newer `subAgentActivity`); part 1, plans, not built
 
 ## Goal
 
