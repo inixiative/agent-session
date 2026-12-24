@@ -30,7 +30,7 @@ bun add @inixiative/agent-session
 
 Requires **Bun `>= 1.4.4`** (uses `Bun.spawn`, Bun's pseudo-terminal for headless sign-in, and `node:*` built-ins) plus whichever agent CLI binary you drive (`claude`, `codex`, `muse`, `agy`, or `gemini`).
 
-**Dependencies:** Four direct runtime dependencies install automatically: `@inixiative/json-rules` (`^4.15.1`), `@inixiative/secret-scratch` (`^0.1.0`), `@muse-code/sdk` (`1.5.4`), and `zod` (`4.6.7`). There are zero peer dependencies; `ClaudeAgentSdkSession` takes `@anthropic-ai/claude-agent-sdk`'s `query` function from the caller.
+**Dependencies:** Four direct runtime dependencies install automatically: `@inixiative/json-rules` (`^4.15.1`), `@inixiative/secret-scratch` (`^0.1.0`), `@muse-code/sdk` (`1.5.5`), and `zod` (`4.6.7`). There are zero peer dependencies; `ClaudeAgentSdkSession` takes `@anthropic-ai/claude-agent-sdk`'s `query` function from the caller.
 
 ## Persistent sessions and typed recovery
 

@@ -27,8 +27,8 @@ export class FakeMspError {
 }
 export type Handler = (params: Params) => unknown | Promise<unknown>;
 
-export const SESSION_ID = '01a2a37c-f51b-77d3-8e6d-9564fb7e3210';
-export const TURN_ID = '01a2a37c-f810-7000-af22-70682e942281';
+export const SESSION_ID = '01a2a62d-7e57-7f32-aedf-e910eae6e203';
+export const TURN_ID = '01a2a62d-80d5-7000-9737-1741fd3a195b';
 
 export const INITIALIZE: MuseInitializeResult = {
   serverInfo: { name: 'muse', version: MUSE_SDK_VERSION },
