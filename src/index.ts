@@ -38,6 +38,8 @@ export {
 } from './acp-session';
 // One way to run a coding agent, whosever model it is.
 export {
+  type AgentAccess,
+  type AgentGateway,
   type AgentHome,
   type AgentLaunch,
   type AgentLogin,
@@ -103,6 +105,7 @@ export {
   codexPermissions,
 } from './codex-session';
 export { codexTokens } from './codex-usage';
+export { serveGatewayRelay } from './gateway-relay';
 export {
   type GeminiDecisionRequest,
   type GeminiPrimedConfig,

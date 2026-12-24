@@ -3,7 +3,7 @@ import { mcpToolParts } from './tool-gate';
 
 /** What a tool call does, whichever agent made it. The native name and input stay on the event. */
 export type ToolCall =
-  /** `cwd` is where it ran, when the agent said so. Codex and Antigravity do. */
+  /** `cwd` is where it ran, when the agent said so. Codex does. */
   | { readonly kind: 'command'; readonly command: string; readonly cwd?: string }
   | { readonly kind: 'read'; readonly paths: readonly string[] }
   | { readonly kind: 'search'; readonly pattern: string; readonly paths: readonly string[] }
@@ -40,12 +40,14 @@ const unknown: ToolCall = { kind: 'unknown' };
 
 const command =
   (field: string): Reader =>
-  (input) => {
-    const [cwd] = texts(input.cwd, input.Cwd);
-    return text(input[field])
-      ? { kind: 'command', command: text(input[field]), ...(cwd ? { cwd } : {}) }
+  (input) =>
+    text(input[field])
+      ? {
+          kind: 'command',
+          command: text(input[field]),
+          ...(text(input.cwd) ? { cwd: text(input.cwd) } : {}),
+        }
       : unknown;
-  };
 const read =
   (field: string): Reader =>
   (input) =>
