@@ -57,14 +57,14 @@ session.onEvent((event) => check(toolCallOf(event)));
 | Runs | `claude` | `codex app-server` | `agy acp` |
 | Login | `CLAUDE_CODE_OAUTH_TOKEN` | `.codex/auth.json` | `.gemini/antigravity-cli/…` |
 | `instructions` | system prompt file | before the first message | the CLI's system prompt |
-| Web search off | denied in `.claude/settings.json` | `web_search = "disabled"` | left out of its agent file |
+| Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file |
 | The account's own connectors | off | off | off |
 | `agentAddresses` | `api.anthropic.com` | `chatgpt.com` | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com` |
 
 - **`webSearch`** is off unless asked for. Each switch was checked on the real CLI on 2026-12-24 (Claude Code 2.1.358, Codex 0.179.0, `agy` 1.6.4), one run each: with it off the agent said it had no web search and called none. It switches off the provider's own tool; a shell with a network can still reach the web. A repository's own Codex settings cannot turn it back on.
 - **Connectors.** A lent account lends its model. Apps its owner linked to it stay off, because an agent's access comes from its Signet.
 - **Environment.** Every variable the agents' own programs read (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `CODEX_*`, `OPENAI_*` and Antigravity's) is dropped, inherited or passed in `env`: any of them may sign the agent in as somebody else or send its calls elsewhere. `launch.env` holds only what the agent needs; a caller starting it elsewhere adds its own.
-- **A project's own settings** cannot send Claude's login to another address, and a skill's own commands do not run, because no tool call would show them. Closing the network to `agentAddresses` is what keeps a login in: an agent with a shell can read the one it runs on.
+- **A project's own settings still count.** `agentLaunch` pins Claude's address and turns off the commands inside a skill, and no more than that: a project's Claude hooks run and no tool call shows them, and its settings can name a proxy, another key or an `apiKeyHelper`. Leaving a project's settings out altogether would also leave out its skills. So run an agent only on a project whose settings you would run yourself, and close the network to `agentAddresses`: that is what keeps a login in, since an agent with a shell can read the one it runs on.
 - **Codex goals** are off. A goal has Codex start turns nobody sent.
 - **`agentLaunch(options)`** gives the same files, environment and session config without writing or starting anything, for a caller that puts them on another machine.
 - **`toolCallOf(event)`** says what a `tool_use` did, whichever agent made it: `command`, `read`, `search`, `write`, `web`, `ask`, `mcp`, `internal`, or `unknown`, which is also what a call reads as when it did not say what it does. The native name and input stay on the event. It describes a call; it is never the permission check.

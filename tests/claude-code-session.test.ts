@@ -1048,18 +1048,24 @@ describe('a model the provider does not serve', () => {
       return makeFakeProc({ autoReplyOnSend: true }).proc;
     };
 
-    const fast = new ClaudeCodeSession({ model: 'claude-opus-5-5', fastMode: true, spawn });
+    const settings = { disableSkillShellExecution: true };
+    const fast = new ClaudeCodeSession({
+      model: 'claude-opus-5-5',
+      fastMode: true,
+      settings,
+      spawn,
+    });
     await fast.start();
     await fast.send('hi');
     const idx = commands[0]!.indexOf('--settings');
     expect(idx).toBeGreaterThan(-1);
-    expect(JSON.parse(commands[0]![idx + 1]!)).toEqual({ fastMode: true });
+    expect(JSON.parse(commands[0]![idx + 1]!)).toEqual({ fastMode: true, ...settings });
 
     const forked = fast.fork({ spawn });
     await forked.start();
     const fIdx = commands[1]!.indexOf('--settings');
     expect(fIdx).toBeGreaterThan(-1);
-    expect(JSON.parse(commands[1]![fIdx + 1]!)).toEqual({ fastMode: true });
+    expect(JSON.parse(commands[1]![fIdx + 1]!)).toEqual({ fastMode: true, ...settings });
     forked.kill();
     fast.kill();
 

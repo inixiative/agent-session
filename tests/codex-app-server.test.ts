@@ -8,6 +8,7 @@ import {
   NativeModelMissingError,
   nativeBindingMissing,
   nativeModelMissing,
+  toolCallOf,
 } from '../src';
 
 // Synthetic installed-0.153.4 schema cases, never a recorded native success.
@@ -609,6 +610,57 @@ test('app-server owned shell items stream once with IDs; repeated usage snapshot
   expect(f.session.totalTokens).toEqual({ input: 10, output: 2 });
 });
 
+test('a turn of several model requests counts them all, and the next one starts from there', async () => {
+  const f = fixture();
+  await f.session.start();
+  const turn = async (turnId: string, ...inputs: number[]) => {
+    const pending = f.session.send('go');
+    await tick();
+    f.rpc(turnId);
+    f.begin(turnId);
+    for (const inputTokens of inputs) {
+      total += inputTokens;
+      const last = { inputTokens, outputTokens: 1 };
+      const tokenUsage = { last, total: { inputTokens: total, outputTokens: ++requests } };
+      f.notify('thread/tokenUsage/updated', { turnId, tokenUsage });
+    }
+    f.text('ok', turnId);
+    f.terminal(turnId);
+    return (await pending).tokens;
+  };
+  // A resumed thread has a total of its own before the first turn here.
+  let total = 5000,
+    requests = 50;
+  expect(await turn('turn-one', 100, 200, 300)).toEqual({ input: 600, output: 3 });
+  expect(await turn('turn-two', 400)).toEqual({ input: 400, output: 1 });
+  expect(f.session.totalTokens).toEqual({ input: 1000, output: 4 });
+});
+
+test('a command left running shows once, with where it ran, though it ends in a later turn', async () => {
+  const f = fixture();
+  await f.session.start();
+  const shell = { id: 'shell', type: 'commandExecution', command: 'cat', cwd: '/elsewhere' };
+  const first = f.session.send('start it');
+  await tick();
+  f.rpc();
+  f.begin();
+  f.notify('item/started', { turnId: 'turn-one', item: { ...shell, status: 'inProgress' } });
+  f.text();
+  f.terminal();
+  await first;
+  const second = f.session.send('end it');
+  await tick();
+  f.rpc('turn-two');
+  f.begin('turn-two');
+  f.notify('item/completed', { turnId: 'turn-one', item: { ...shell, status: 'completed' } });
+  f.text('ok', 'turn-two');
+  f.terminal('turn-two');
+  await second;
+  const shown = f.session.events.filter(({ kind }) => kind.startsWith('tool_'));
+  expect(shown.map(({ kind }) => kind)).toEqual(['tool_use', 'tool_result']);
+  expect(toolCallOf(shown[0]!)).toEqual({ kind: 'command', command: 'cat', cwd: '/elsewhere' });
+});
+
 test('app-server tokenUsage uncollapses cachedInputTokens and reasoningOutputTokens into SessionTokens', async () => {
   const f = fixture();
   await f.session.start();
@@ -620,6 +672,12 @@ test('app-server tokenUsage uncollapses cachedInputTokens and reasoningOutputTok
     turnId: 'turn-one',
     tokenUsage: {
       last: {
+        inputTokens: 1000,
+        cachedInputTokens: 800,
+        outputTokens: 120,
+        reasoningOutputTokens: 90,
+      },
+      total: {
         inputTokens: 1000,
         cachedInputTokens: 800,
         outputTokens: 120,

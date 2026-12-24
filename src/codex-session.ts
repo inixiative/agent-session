@@ -6,7 +6,7 @@ import {
   codexInstructionSources,
   codexTextOnlyViolation,
 } from './codex-primed';
-import { codexTokenCounts } from './codex-usage';
+import { codexTurnUsage } from './codex-usage';
 import { codexLimitSnapshot, type LimitSnapshot, mergeLimits } from './limits';
 import { buildStrippedEnv } from './process-env';
 import { retainEvidence } from './retained-evidence';
@@ -1017,6 +1017,9 @@ export class CodexAppServerSession implements HarnessSession {
   /** Tool calls outside the sent turn that were already shown, by thread and item. */
   private _outsideItems = new Map<string, { input: unknown; completed: boolean }>();
   private _typed = 0;
+  /** The thread's token total as last reported, and as it was when the sent turn began. */
+  private _usage?: Record<string, unknown>;
+  private _usageBefore?: Record<string, unknown>;
   private _items = new Map<
     string,
     {
@@ -1468,7 +1471,9 @@ export class CodexAppServerSession implements HarnessSession {
       ...(this._nativeSessionId ? { nativeSessionId: this._nativeSessionId } : {}),
     };
     this._appAdmission = a.admissionId;
-    this._items.clear();
+    // A command left running ends in a later turn, and is still the one already shown.
+    for (const [itemId, { completed }] of this._items) if (completed) this._items.delete(itemId);
+    this._usageBefore = this._usage;
     const completed = new Promise<void>((resolve) => {
       this._turnDone = resolve;
     });
@@ -1575,6 +1580,10 @@ export class CodexAppServerSession implements HarnessSession {
         },
       },
     ];
+    const usage = object(params?.tokenUsage),
+      threadUsage = object(usage?.total);
+    if (method === 'thread/tokenUsage/updated' && threadId === this._externalSessionId)
+      this._usage = threadUsage ?? this._usage;
     const a = this._inflight?.evidence;
     const spawnedBy = threadId ? this._children.get(threadId) : undefined;
     if (threadId && spawnedBy)
@@ -1631,8 +1640,11 @@ export class CodexAppServerSession implements HarnessSession {
       ];
     }
     if (method === 'thread/tokenUsage/updated') {
-      const tokens = codexTokenCounts(object(object(params?.tokenUsage)?.last));
+      const last = object(usage?.last);
+      if (!threadUsage || !last) return unowned('unrecognized-event');
+      const { began, tokens } = codexTurnUsage(threadUsage, last, this._usageBefore);
       if (!tokens) return unowned('unrecognized-event');
+      this._usageBefore = began;
       a.tokens = tokens;
       return status();
     }
@@ -1773,7 +1785,7 @@ export class CodexAppServerSession implements HarnessSession {
               kind: 'tool_use',
               timestamp: Date.now(),
               toolName: 'shell',
-              toolInput: { command: item.command },
+              toolInput: commandInput(item),
             },
           ];
         }
@@ -2071,12 +2083,17 @@ const UNRECOGNIZED: CodexTool = {
   toolInputOmitted: 'Not a tool this package reads',
 };
 
+const commandInput = ({ command, cwd }: Record<string, unknown>) => ({
+  command: String(command ?? ''),
+  ...(typeof cwd === 'string' ? { cwd } : {}),
+});
+
 /** The tool call an item is. A type Codex adds later still shows, unnamed. */
 function codexTool(item: Record<string, unknown>): CodexTool | undefined {
   if (typeof item.type !== 'string' || CODEX_CONVERSATION_ITEMS.has(item.type)) return undefined;
   switch (item.type) {
     case 'commandExecution':
-      return { toolName: 'shell', toolInput: { command: String(item.command ?? '') } };
+      return { toolName: 'shell', toolInput: commandInput(item) };
     case 'fileChange': {
       const changes = fileChanges(item.changes);
       const whole = Array.isArray(item.changes) && changes.length === item.changes.length;

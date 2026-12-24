@@ -198,6 +198,12 @@ function appServer(opts: DoubleOptions = {}) {
                   outputTokens: 5,
                   reasoningOutputTokens: 1,
                 },
+                total: {
+                  inputTokens: 100,
+                  cachedInputTokens: 80,
+                  outputTokens: 5,
+                  reasoningOutputTokens: 1,
+                },
               },
             });
             emit('turn/completed', {

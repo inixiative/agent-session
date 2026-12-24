@@ -1047,6 +1047,7 @@ export class ClaudeCodeSession implements HarnessSession {
       model: this._model,
       effort: this._effort,
       ...(this._fastMode !== undefined ? { fastMode: this._fastMode } : {}),
+      ...(this._settings ? { settings: this._settings } : {}),
       cwd: opts?.cwd ?? this._cwd,
       maxTurns: this._maxTurns,
       permissionMode: this._permissionMode,
