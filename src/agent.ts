@@ -10,7 +10,12 @@ import { codexPermissions } from './codex-session';
 import type { HarnessSession, HostPermissionMode, PipedSubprocess } from './harness-session';
 import { assertPrivateDirectory, writePrivateFile } from './private-file';
 import { inheritedProcessEnv } from './process-env';
-import { antigravityLoginFiles, CODEX_FILE_CREDENTIAL_CONFIG, codexLoginFile } from './sign-in';
+import {
+  antigravityLoginFiles,
+  CODEX_FILE_CREDENTIAL_CONFIG,
+  COMPETING_ENV,
+  codexLoginFile,
+} from './sign-in';
 import { createSession, type TransportConfigs } from './transports';
 
 /** A lent subscription login, as Kingdom releases one. */
@@ -38,7 +43,7 @@ export interface AgentOptions {
   webSearch?: boolean;
   permissionMode?: HostPermissionMode;
   timeout?: number;
-  /** Added to the agent's environment. It never replaces what signs the agent in. */
+  /** Added to the agent's environment, less anything that would sign it in as somebody else. */
   env?: Readonly<Record<string, string | undefined>>;
   spawn?: (
     argv: readonly string[],
@@ -70,10 +75,13 @@ interface Agent<Login extends AgentLogin> {
   session(
     common: Common,
     permissionMode: HostPermissionMode,
+    webSearch: boolean,
   ): { [Kind in SessionKind]: { kind: Kind; config: TransportConfigs[Kind] } }[SessionKind];
 }
 
-const GEMINI_AGENT = 'project';
+// why: a repository can hold agent files of its own, so ours has a name none would take.
+const GEMINI_AGENT = 'inixiative-agent-session';
+const codexWebSearch = (webSearch: boolean) => (webSearch ? 'live' : 'disabled');
 const geminiAgentFile = (webSearch: boolean) => {
   const tools = ['read_file', 'write_file', 'edit_file', 'run_command', 'ask_question'];
   return `---
@@ -123,7 +131,7 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AgentLogin & { runtime
     home: (login, home, webSearch) => ({
       files: {
         '.codex/auth.json': codexLoginFile(login),
-        '.codex/config.toml': `${CODEX_FILE_CREDENTIAL_CONFIG}web_search = "${webSearch ? 'live' : 'disabled'}"
+        '.codex/config.toml': `${CODEX_FILE_CREDENTIAL_CONFIG}web_search = "${codexWebSearch(webSearch)}"
 [features]
 apps = false
 plugins = false
@@ -132,9 +140,21 @@ remote_plugin = false
       },
       env: { CODEX_HOME: join(home, '.codex') },
     }),
-    session: (common, permissionMode) => ({
+    session: (common, permissionMode, webSearch) => ({
       kind: 'codex-app-server',
-      config: { ...common, appServer: codexPermissions(permissionMode) },
+      config: {
+        ...common,
+        appServer: {
+          ...codexPermissions(permissionMode),
+          // why: a repository's own `.codex/config.toml` outranks the one in its home, not this.
+          config: {
+            web_search: codexWebSearch(webSearch),
+            'features.apps': false,
+            'features.plugins': false,
+            'features.remote_plugin': false,
+          },
+        },
+      },
     }),
   },
   gemini: {
@@ -168,7 +188,8 @@ export const agentBinary = (runtime: AgentRuntime) => AGENTS[runtime].bin;
 /** The addresses an account's agent has to reach, as `host:port`. The rest may be closed to it. */
 export const agentAddresses = (runtime: AgentRuntime) => AGENTS[runtime].addresses;
 
-const ANOTHER_LOGIN = /^(ANTHROPIC_|OPENAI_|CODEX_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/;
+// why: the XDG variables would have an agent read its settings outside its own home.
+const outside = (key: string) => COMPETING_ENV.test(key) || key.startsWith('XDG_');
 
 /**
  * How to start an agent, without starting it: for a caller that puts the files in place itself,
@@ -179,7 +200,7 @@ export function agentLaunch(options: AgentOptions): AgentLaunch {
   const agent = agentOf(login.runtime);
   const { files, env: signsIn } = agent.home(login, home, webSearch);
   const env = { HOME: home, ...signsIn };
-  const inherited = Object.keys(inheritedProcessEnv()).filter((key) => ANOTHER_LOGIN.test(key));
+  const dropped = Object.keys({ ...inheritedProcessEnv(), ...options.env }).filter(outside);
   const session = agent.session(
     {
       cwd: options.cwd,
@@ -189,12 +210,13 @@ export function agentLaunch(options: AgentOptions): AgentLaunch {
       ...(options.spawn ? { spawn: options.spawn } : {}),
       ...(instructions ? { baseContext: instructions } : {}),
       env: {
-        ...Object.fromEntries(inherited.map((key) => [key, undefined])),
         ...options.env,
+        ...Object.fromEntries(dropped.map((key) => [key, undefined])),
         ...env,
       },
     },
     permissionMode,
+    webSearch,
   );
   return { files, env, ...session };
 }

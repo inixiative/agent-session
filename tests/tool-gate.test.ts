@@ -857,6 +857,15 @@ describe('Codex app-server approvals', () => {
       'child',
       'child-turn',
     );
+    // Codex announces a helper's own helper only in the helper's thread.
+    item('started', { ...command, id: 'deep', status: 'inProgress' }, 'grandchild', 'deep-turn');
+    const typed = (stdin: string) =>
+      c.fake.io.emit({
+        method: 'item/commandExecution/terminalInteraction',
+        params: { threadId: c.threadId, turnId: 'turn-1', itemId: 'sh', processId: '1', stdin },
+      });
+    typed('cat answer.txt\n');
+    typed('');
     await tick(10);
     c.finish();
     const result = await pending;
@@ -869,9 +878,11 @@ describe('Codex app-server approvals', () => {
       ['web_search', undefined],
       ['unrecognized', undefined],
       ['shell', 'subagent'],
+      ['shell', 'subagent'],
+      ['write_stdin', undefined],
     ]);
     const ends = c.session.events.filter(({ kind }) => kind === 'tool_result');
-    expect(ends.map(({ toolError }) => toolError)).toEqual([false, false, false, true]);
+    expect(ends.map(({ toolError }) => toolError)).toEqual([false, false, false, true, false]);
     expect(ends[1]?.toolOutput).toContain('heron');
     expect(result.events.some(({ parentToolUseId }) => parentToolUseId)).toBe(false);
   });

@@ -62,7 +62,8 @@ export interface SignIn {
   cancel(): void;
 }
 
-const COMPETING_ENV = /^(ANTHROPIC_|OPENAI_|CODEX_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/;
+/** What would sign Claude Code or Codex in as somebody else, or send its calls elsewhere. */
+export const COMPETING_ENV = /^(ANTHROPIC_|OPENAI_|CODEX_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/;
 export const CODEX_FILE_CREDENTIAL_CONFIG = 'cli_auth_credentials_store = "file"\n';
 const SETUP_TOKEN = /sk-ant-oat\d+-[A-Za-z0-9_-]{20,}/g;
 const SIGN_IN_URL = /https:\/\/[^\s"'<>]*(?:oauth|authorize|auth\.openai\.com)[^\s"'<>]*/i;

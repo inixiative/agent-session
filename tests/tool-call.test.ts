@@ -37,6 +37,27 @@ test('a question reads the same from Claude and Gemini', () => {
   expect(call('ask_question', input)).toEqual(ask);
 });
 
+test('what is typed into an open shell is a command', () => {
+  expect(call('write_stdin', { stdin: 'cat answer.txt\n' })).toEqual({
+    kind: 'command',
+    command: 'cat answer.txt\n',
+  });
+});
+
+test('a renamed file is written in both places, and a diff left out says so', () => {
+  const changes = [{ path: 'a.ts', kind: 'update', movePath: 'b.ts', diffOmitted: true }];
+  expect(call('apply_patch', { changes })).toEqual({
+    kind: 'write',
+    files: [{ path: 'a.ts' }, { path: 'b.ts' }],
+  });
+});
+
+test('a call that does not say what it does is unknown, never an empty one', () => {
+  for (const name of ['Bash', 'shell', 'run_command', 'Read', 'read_file', 'Grep', 'Write'])
+    expect(call(name)).toEqual({ kind: 'unknown' });
+  expect(call('apply_patch', { changes: [] })).toEqual({ kind: 'unknown' });
+});
+
 test('an MCP call names its server; a tool nobody described is unknown, never guessed at', () => {
   expect(
     toolCallOf({
@@ -46,6 +67,8 @@ test('an MCP call names its server; a tool nobody described is unknown, never gu
       toolMethod: 'issues',
     }),
   ).toEqual({ kind: 'mcp', server: 'linear', method: 'issues' });
+  // Claude puts both in the name alone.
+  expect(call('mcp__linear__issues')).toEqual({ kind: 'mcp', server: 'linear', method: 'issues' });
   expect(call('RemoteTrigger')).toEqual({ kind: 'unknown' });
   expect(call('constructor')).toEqual({ kind: 'unknown' });
   expect(toolCallOf({ kind: 'text' })).toBeUndefined();

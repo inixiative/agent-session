@@ -1014,6 +1014,8 @@ export class CodexAppServerSession implements HarnessSession {
   private _fileChanges = new Map<string, readonly CodexFileChange[]>();
   /** Child threads this session's turns spawned (collab `spawnAgent`), to the spawning item's id. */
   private _children = new Map<string, string>();
+  /** Helper agents' tool calls already shown, by thread and item. */
+  private _helperItems = new Set<string>();
   private _items = new Map<
     string,
     {
@@ -1575,8 +1577,15 @@ export class CodexAppServerSession implements HarnessSession {
     const a = this._inflight?.evidence;
     const spawnedBy = threadId ? this._children.get(threadId) : undefined;
     if (threadId && spawnedBy)
-      return this._childEvents(method, threadId, spawnedBy, turn, item, unowned);
-    if (!threadId || threadId !== this._externalSessionId) return unowned('foreign-session');
+      return this._childEvents(method, params, threadId, spawnedBy, turn, item, unowned);
+    if (!threadId || threadId !== this._externalSessionId) {
+      // why: the process is this session's alone, so a thread nobody announced is a helper's own
+      // helper, or one that came back. What it does still shows.
+      const calls = this._helperCalls(method, params, item);
+      return calls
+        ? calls.map((event) => ({ threadId, itemId, correlation: 'unknown' as const, ...event }))
+        : unowned('foreign-session');
+    }
     if (!a || this._appAdmission !== a.admissionId) return unowned('no-admission');
     if (turnId && this._seenTerminals.has(turnId))
       return unowned(method === 'turn/completed' ? 'duplicate-terminal' : 'after-terminal');
@@ -1648,6 +1657,7 @@ export class CodexAppServerSession implements HarnessSession {
         },
       ];
     }
+    if (method === TYPED) return typedEvents(params).map((event) => ({ ...identity, ...event }));
     if (method === 'item/fileChange/patchUpdated') {
       // Changes only feed the item's approval request; the event itself stays a diagnostic.
       if (itemId && this._fileChanges.has(itemId))
@@ -1856,6 +1866,24 @@ export class CodexAppServerSession implements HarnessSession {
     return method === 'turn/started' ? status() : unowned('unrecognized-event');
   }
 
+  /** A helper agent's tool calls, each once: its work can outlast the turn that started it. */
+  private _helperCalls(
+    method: string,
+    params: Record<string, unknown> | undefined,
+    item: Record<string, unknown> | undefined,
+  ): SessionEvent[] | undefined {
+    const tag = (events: SessionEvent[]) =>
+      events.map((event) => ({ ...event, unattributedReason: 'subagent' as const }));
+    if (method === TYPED) return tag(typedEvents(params));
+    if (!item || (method !== 'item/started' && method !== 'item/completed')) return undefined;
+    const tool = codexTool(item);
+    if (!tool) return undefined;
+    const call = `${params?.threadId}/${item.id}`;
+    const unseen = !this._helperItems.has(call);
+    this._helperItems.add(call);
+    return tag(codexToolEvents(method, item, tool, unseen));
+  }
+
   /**
    * A spawned sub-agent's thread, outside any admission of this session: its final messages as
    * text, its tool calls, and its turns' ends as lifecycle, tagged with the spawning item. Anything
@@ -1863,6 +1891,7 @@ export class CodexAppServerSession implements HarnessSession {
    */
   private _childEvents(
     method: string,
+    params: Record<string, unknown> | undefined,
     threadId: string,
     spawnedBy: string,
     turn: { id: string; status: string; error?: unknown } | undefined,
@@ -1877,17 +1906,13 @@ export class CodexAppServerSession implements HarnessSession {
       typeof item.text === 'string'
     )
       return [{ ...base, kind: 'text', text: item.text }];
-    const tool = item && /^item\/(started|completed)$/.test(method) ? codexTool(item) : undefined;
-    if (item && tool) {
-      const itemId = typeof item.id === 'string' ? item.id : undefined;
-      const unseen = !!itemId && !this._items.has(itemId);
-      if (itemId) this._items.set(itemId, { type: String(item.type), completed: false });
-      return codexToolEvents(method, item, tool, unseen).map((event) => ({
+    const calls = this._helperCalls(method, params, item);
+    if (calls)
+      return calls.map((event) => ({
         ...base,
-        ...(itemId ? { itemId } : {}),
+        ...(typeof item?.id === 'string' ? { itemId: item.id } : {}),
         ...event,
       }));
-    }
     if (method === 'turn/completed' && turn && turn.status !== 'inProgress')
       return [
         {
@@ -2030,6 +2055,20 @@ function codexTool(item: Record<string, unknown>): CodexTool | undefined {
     default:
       return { toolName: 'unrecognized', toolInputOmitted: 'Not a tool this package reads' };
   }
+}
+
+const TYPED = 'item/commandExecution/terminalInteraction';
+
+/** What an agent types into a program it left running. Nothing typed is only a wait for output. */
+function typedEvents(params: Record<string, unknown> | undefined): SessionEvent[] {
+  const timestamp = Date.now();
+  if (typeof params?.stdin !== 'string' || !params.stdin) return [];
+  const toolName = 'write_stdin';
+  return [
+    { kind: 'tool_use', timestamp, toolName, toolInput: { stdin: params.stdin } },
+    // The program's own command carries whatever it prints.
+    { kind: 'tool_result', timestamp, toolName, toolOutputOmitted: true, toolError: false },
+  ];
 }
 
 /** A tool item's start and end. One first seen at its end still gives its call. */

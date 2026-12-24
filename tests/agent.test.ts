@@ -47,13 +47,19 @@ test.each(
   everyAgent,
 )('$runtime: the same request starts it, on the lent login alone', async (login) => {
   process.env.ANTHROPIC_BASE_URL = 'https://elsewhere.example';
+  const elsewhere = {
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    OPENAI_BASE_URL: 'https://elsewhere.example',
+    AGY_LLM_GATEWAY_URL: 'https://elsewhere.example',
+    XDG_CONFIG_HOME: '/someone-else',
+  };
   let argv: readonly string[] = [];
   let env: Record<string, string | undefined> = {};
   const { proc } = fakeProcess();
   const session = createAgentSession(
     options(login, {
       instructions: 'Plan the work.',
-      env: { HOME: '/someone-else', EXTRA: 'kept' },
+      env: { ...elsewhere, HOME: '/someone-else', EXTRA: 'kept' },
       spawn: (command, launch) => {
         argv = command;
         env = launch.env;
@@ -64,7 +70,8 @@ test.each(
   await Promise.race([session.start().catch(() => {}), tick(20)]);
   expect(argv[0]).toBe(agentBinary(login.runtime));
   expect(env).toMatchObject({ HOME: home, EXTRA: 'kept' });
-  expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+  for (const name of ['ANTHROPIC_BASE_URL', ...Object.keys(elsewhere)])
+    if (login.runtime === 'gemini' || !name.startsWith('AGY_')) expect(env[name]).toBeUndefined();
   expect(agentAddresses(login.runtime).length).toBeGreaterThan(0);
   session.kill();
 });
@@ -82,6 +89,10 @@ test('the web is off unless it is asked for', () => {
   expect(said(logins.claude)).toContain('"deny":["WebSearch","WebFetch"]');
   expect(said(logins.codex)).toContain('web_search = "disabled"');
   expect(said(logins.gemini)).not.toContain('search_web');
+  // A repository's own Codex settings outrank the ones in its home, and not these.
+  const codex = agentLaunch(options(logins.codex));
+  if (codex.kind !== 'codex-app-server') throw Error('Codex runs its app server');
+  expect(codex.config.appServer?.config).toMatchObject({ web_search: 'disabled' });
 
   expect(said(logins.claude, { webSearch: true })).toContain('"deny":[]');
   expect(said(logins.codex, { webSearch: true })).toContain('web_search = "live"');
