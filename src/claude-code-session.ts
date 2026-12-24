@@ -133,9 +133,11 @@ export interface ClaudeCodeSessionConfig {
   /**
    * Environment merged over process.env (e.g. CLAUDE_CONFIG_DIR for a profile).
    * ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are always removed: this
-   * transport runs on the CLI's subscription login.
+   * transport runs on the CLI's subscription login, or on `gatewayToken`.
    */
   env?: Record<string, string | undefined>;
+  /** Signs in to the proxy `settings` names in ANTHROPIC_BASE_URL, in place of a login. */
+  gatewayToken?: string;
   /**
    * Launch without callable tools, MCP servers, slash commands or user
    * settings (`--safe-mode --tools "" --strict-mcp-config …`). For decisions.
@@ -432,6 +434,7 @@ export class ClaudeCodeSession implements HarnessSession {
   private _effort?: string;
   private _fastMode?: boolean;
   private readonly _settings?: Readonly<Record<string, unknown>>;
+  private readonly _gatewayToken?: string;
   private _cwd: string;
   readonly admissionProtocol = 'prewrite-v1' as const;
   readonly turnBudgetProtocol = 'optional-max-turns-v1' as const;
@@ -552,6 +555,7 @@ export class ClaudeCodeSession implements HarnessSession {
     this._effort = config?.effort;
     this._fastMode = config?.fastMode;
     this._settings = config?.settings;
+    this._gatewayToken = config?.gatewayToken;
     this._cwd = config?.cwd ?? process.cwd();
     // Undefined retains standalone legacy behavior; null explicitly omits the CLI cap.
     if (
@@ -795,8 +799,11 @@ export class ClaudeCodeSession implements HarnessSession {
     // Strip API key env vars — CLI uses subscription auth
     const env = buildStrippedEnv(
       { ...this._env, ...this._extension?.env },
-      ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
-      { DISABLE_AUTOUPDATER: '1' },
+      ['ANTHROPIC_API_KEY', ...(this._gatewayToken ? [] : ['ANTHROPIC_AUTH_TOKEN'])],
+      {
+        DISABLE_AUTOUPDATER: '1',
+        ...(this._gatewayToken ? { ANTHROPIC_AUTH_TOKEN: this._gatewayToken } : {}),
+      },
     );
 
     try {
@@ -1048,6 +1055,7 @@ export class ClaudeCodeSession implements HarnessSession {
       effort: this._effort,
       ...(this._fastMode !== undefined ? { fastMode: this._fastMode } : {}),
       ...(this._settings ? { settings: this._settings } : {}),
+      ...(this._gatewayToken ? { gatewayToken: this._gatewayToken } : {}),
       cwd: opts?.cwd ?? this._cwd,
       maxTurns: this._maxTurns,
       permissionMode: this._permissionMode,

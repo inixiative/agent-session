@@ -28,7 +28,7 @@ Every transport implements the `HarnessSession` contract. Switching how a model 
 
 ### Per-transport behavior
 
-- **`claude-cli` (`ClaudeCodeSession`):** Spawns a persistent `claude --print --input-format stream-json --output-format stream-json` process. Strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. `baseContext` is written to a private `0600` file passed via `--append-system-prompt-file` (avoiding Linux's 128 KiB argv cap) and removed when the process ends (`sweepOrphanedBaseContexts` cleans stale directories from dead hosts). `interruptNative()` and `readLimits()` use the CLI stdio control protocol (`interrupt`, `get_usage`). `push()` writes a `priority: "next"` user message with a `uuid` tracked by `command_lifecycle`; a steer arriving after a final reply runs as a follow-on result inside the same turn, and an interrupt withdraws unstarted steers via `cancel_async_message`. `textOnly: true` launches with `CLAUDE_TEXT_ONLY_ARGS` (no tools, MCP servers, slash commands, or user settings). Images ride as base64 `image` content blocks before the text.
+- **`claude-cli` (`ClaudeCodeSession`):** Spawns a persistent `claude --print --input-format stream-json --output-format stream-json` process. Strips `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`; `gatewayToken` signs it in to a proxy instead of a login. `baseContext` is written to a private `0600` file passed via `--append-system-prompt-file` (avoiding Linux's 128 KiB argv cap) and removed when the process ends (`sweepOrphanedBaseContexts` cleans stale directories from dead hosts). `interruptNative()` and `readLimits()` use the CLI stdio control protocol (`interrupt`, `get_usage`). `push()` writes a `priority: "next"` user message with a `uuid` tracked by `command_lifecycle`; a steer arriving after a final reply runs as a follow-on result inside the same turn, and an interrupt withdraws unstarted steers via `cancel_async_message`. `textOnly: true` launches with `CLAUDE_TEXT_ONLY_ARGS` (no tools, MCP servers, slash commands, or user settings). Images ride as base64 `image` content blocks before the text.
 - **`codex-app-server` (`CodexAppServerSession`):** Spawns `codex app-server --listen stdio://` over JSON-RPC 2.0 (`thread/start`, `thread/resume`, `turn/start`). Strips `OPENAI_API_KEY` and `CODEX_API_KEY`. Defaults to `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`; map host permission modes with `codexPermissions(mode)`. Under `on-request` or `untrusted`, threads pin `approvalsReviewer: 'user'` and refuse startup if the runtime reports another reviewer. `interruptNative()` sends `turn/interrupt`; `push()` sends `turn/steer`; `readLimits()` sends `account/rateLimits/read`. `textOnly: true` applies `codexDecisionLaunchArgs()`, `codexPermissions('plan')`, and `CODEX_DECISION_THREAD_CONFIG`, refusing threads that report `instructionSources` or MCP servers while retaining image input (`data:` URLs after the text).
 - **`muse-serve` (`MuseSession`):** Drives `muse serve --trust-workspace` (adding `--disable-sandbox` only under `bypassPermissions`) through Meta's `@muse-code/sdk` `MuseClient`, pinned to `MUSE_SDK_VERSION` (`1.5.5`). Refuses hosts reporting a different CLI version. Strips `MUSE_COMPETING_ENV` so metered keys, auth endpoints, and policy override flags never reach Muse or its child tools. Resumed and forked sessions must report provider `meta`. Per-login isolation uses `env: { XDG_CONFIG_HOME, XDG_DATA_HOME }`. Maps `permissionMode` (default `'default'`) through `musePermissions(mode)` to `:ask-me`, `:read-only`, or `:unrestricted` and verifies read-back before any turn so the host default (`:auto-review`) never answers approvals with an AI reviewer. Interactive `userInput/request` prompts route to `onUserInput(handler)` (unanswered requests cancel with a reason). An approval offering neither approve-once nor reject emits an `error` event and stays open until turn timeout.
 - **`claude-agent-sdk` (`ClaudeAgentSdkSession`):** Wraps a caller-supplied `query()` from `@anthropic-ai/claude-agent-sdk` behind the same stream classification and admission machinery as `ClaudeCodeSession`. Maps CLI argv to SDK options via `sdkOptionsFromArgv`. Supports either `canUseTool` or `toolGate` / `onToolRequest`, not both (combining them throws); combining `canUseTool` with `permissionMode: 'bypassPermissions'` also throws. `readLimits()` is unsupported because the SDK `Query` API exposes no `get_usage` method; streamed `rate_limit` events still arrive. `push()` returns `{ outcome: 'ignored', reason }`.
@@ -37,11 +37,12 @@ Every transport implements the `HarnessSession` contract. Switching how a model 
 
 ## One way to run any agent
 
-`createAgentSession(options)` runs whichever coding agent a subscription login belongs to. The caller says what it wants; how Claude, Codex and Gemini each sign in, launch, take instructions and switch things off is in `src/agent.ts` and nowhere else.
+`createAgentSession(options)` runs whichever provider's coding agent `access` is for, on a proxy or on a subscription login. The caller says what it wants; how Claude, Codex and Gemini each sign in, launch, take instructions and switch things off is in `src/agent.ts` and nowhere else.
 
 ```ts
 const session = createAgentSession({
-  login, // what Kingdom's `releaseSubscription()` answers, as it is
+  // A proxy that holds the account, or a login: what Kingdom's `releaseSubscription()` answers.
+  access: { runtime: 'claude', gateway: { url, token } },
   home, // a private 0700 directory for this agent alone; remove it afterwards
   cwd,
   model,
@@ -55,12 +56,15 @@ session.onEvent((event) => check(toolCallOf(event)));
 | | Claude | Codex | Gemini |
 | --- | --- | --- | --- |
 | Runs | `claude` | `codex app-server` | `agy acp` |
-| Login | `CLAUDE_CODE_OAUTH_TOKEN` | `.codex/auth.json` | `.gemini/antigravity-cli/…` |
+| On a proxy | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` | a model provider, `AGENT_GATEWAY_TOKEN` | `AGY_LLM_GATEWAY_*` |
+| On a login | `CLAUDE_CODE_OAUTH_TOKEN` | `.codex/auth.json` | `.gemini/antigravity-cli/…` |
 | `instructions` | system prompt file | before the first message | the CLI's system prompt |
 | Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file |
 | The account's own connectors | off | off | off |
-| `agentAddresses` | `api.anthropic.com` | `chatgpt.com` | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com` |
+| `agentAddresses` on a login | `api.anthropic.com` | `chatgpt.com` | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com` |
 
+- **A proxy** is preferred (R-2026-12-24-10): the agent never has the account. `url` is where the provider's own API would start, so Codex's ends in `/v1`. On 2026-12-24 each real CLI ran a command and answered through a stand-in for Kingdom's proxy that admits only what Kingdom's own check does. Antigravity also asks for a title at its lowest effort; Kingdom refuses that one, and the turn goes on.
+- **`serveGatewayRelay({ url, token, socket })`** puts the token on outside the agent's box. The agent calls the socket and holds no token to read or send away, and one renewed while it works needs no restart. Kingdom's last ten minutes.
 - **`webSearch`** is off unless asked for. Each switch was checked on the real CLI on 2026-12-24 (Claude Code 2.1.358, Codex 0.179.0, `agy` 1.6.4), one run each: with it off the agent said it had no web search and called none. It switches off the provider's own tool; a shell with a network can still reach the web. A repository's own Codex settings cannot turn it back on.
 - **Connectors.** A lent account lends its model. Apps its owner linked to it stay off, because an agent's access comes from its Signet.
 - **Environment.** Every variable the agents' own programs read (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `CODEX_*`, `OPENAI_*` and Antigravity's) is dropped, inherited or passed in `env`: any of them may sign the agent in as somebody else or send its calls elsewhere. `launch.env` holds only what the agent needs; a caller starting it elsewhere adds its own.

@@ -1,9 +1,10 @@
 /**
- * One way to run a coding agent, whosever model it is. A caller hands over the login it was lent
- * and says what it wants; what differs between Claude, Codex and Gemini is all in `AGENTS`.
+ * One way to run a coding agent, whosever model it is. A caller says what the agent
+ * runs on, a proxy or a login, and what it wants; what differs between Claude, Codex and Gemini is all in `AGENTS`.
  */
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { AGY_COMPETING_ENV } from './acp-protocol';
 import { agyAcpLaunch } from './acp-session';
 import type { ClaudeCodeSessionConfig } from './claude-code-session';
 import { codexPermissions } from './codex-session';
@@ -30,8 +31,22 @@ export type AgentLogin =
   | { readonly runtime: 'gemini'; readonly refreshToken: string };
 export type AgentRuntime = AgentLogin['runtime'];
 
+/**
+ * A proxy that holds the account and makes the calls, as Kingdom's does. `token` signs the agent in
+ * to the proxy and to nothing else. Behind `serveGatewayRelay` it can be any text.
+ */
+export interface AgentGateway<Runtime extends AgentRuntime = AgentRuntime> {
+  readonly runtime: Runtime;
+  readonly gateway: { readonly url: string; readonly token: string };
+}
+/** What an agent runs on. */
+export type AgentAccess = AgentLogin | AgentGateway;
+type AccessOf<Runtime extends AgentRuntime> =
+  | (AgentLogin & { runtime: Runtime })
+  | AgentGateway<Runtime>;
+
 export interface AgentOptions {
-  login: AgentLogin;
+  access: AgentAccess;
   /** A private directory for this agent alone: its login, its settings, its history. */
   home: string;
   cwd: string;
@@ -67,12 +82,17 @@ type Common = Pick<ClaudeCodeSessionConfig, 'cwd' | 'model' | 'effort' | 'timeou
   baseContext?: string;
   env: Record<string, string | undefined>;
 };
-interface Agent<Login extends AgentLogin> {
+interface Agent<Access extends AgentAccess> {
   readonly bin: string;
-  /** Everything it must reach to work, and nothing else it asks for. */
+  /** Everything it must reach to work on a login, and nothing else it asks for. */
   readonly addresses: readonly string[];
-  home(login: Login, home: string, webSearch: boolean): AgentHome;
+  home(
+    access: Access,
+    options: Pick<AgentOptions, 'home' | 'model'>,
+    webSearch: boolean,
+  ): AgentHome;
   session(
+    access: Access,
     common: Common,
     permissionMode: HostPermissionMode,
     webSearch: boolean,
@@ -99,29 +119,39 @@ mcpServers: []
 
 // why: a lent account lends its model. The apps and connectors its owner linked to it stay out of
 // reach here, so what an agent may touch is only ever what its Signet grants.
-const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AgentLogin & { runtime: Runtime }> } = {
+const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } = {
   claude: {
     bin: 'claude',
     addresses: ['api.anthropic.com:443'],
-    home: ({ accessToken }, home) => ({
+    home: (access, { home }) => ({
       files: {},
       env: {
         CLAUDE_CONFIG_DIR: join(home, '.claude'),
-        CLAUDE_CODE_OAUTH_TOKEN: accessToken,
         ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+        ...('gateway' in access
+          ? {
+              ANTHROPIC_AUTH_TOKEN: access.gateway.token,
+              // why: a proxy drops the headers these need, and their fields are refused without them.
+              CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+            }
+          : { CLAUDE_CODE_OAUTH_TOKEN: access.accessToken }),
       },
     }),
-    session: (common, permissionMode, webSearch) => ({
+    session: (access, common, permissionMode, webSearch) => ({
       kind: 'claude-cli',
       config: {
         ...common,
         // why: a repository's own settings can name another address, which would be sent the login.
         settings: {
-          env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' },
+          env: {
+            ANTHROPIC_BASE_URL:
+              'gateway' in access ? access.gateway.url : 'https://api.anthropic.com',
+          },
           permissions: { deny: webSearch ? [] : ['WebSearch', 'WebFetch'] },
           // why: a skill's commands run with no tool call to show for them.
           disableSkillShellExecution: true,
         },
+        ...('gateway' in access ? { gatewayToken: access.gateway.token } : {}),
         permissionMode,
         maxTurns: null,
         toolGate: permissionMode !== 'bypassPermissions',
@@ -131,9 +161,9 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AgentLogin & { runtime
   codex: {
     bin: 'codex',
     addresses: ['chatgpt.com:443'],
-    home: (login, home, webSearch) => ({
+    home: (access, { home }, webSearch) => ({
       files: {
-        '.codex/auth.json': codexLoginFile(login),
+        ...('gateway' in access ? {} : { '.codex/auth.json': codexLoginFile(access) }),
         '.codex/config.toml': `${CODEX_FILE_CREDENTIAL_CONFIG}web_search = "${codexWebSearch(webSearch)}"
 [features]
 apps = false
@@ -142,9 +172,12 @@ plugins = false
 remote_plugin = false
 `,
       },
-      env: { CODEX_HOME: join(home, '.codex') },
+      env: {
+        CODEX_HOME: join(home, '.codex'),
+        ...('gateway' in access ? { AGENT_GATEWAY_TOKEN: access.gateway.token } : {}),
+      },
     }),
-    session: (common, permissionMode, webSearch) => ({
+    session: (access, common, permissionMode, webSearch) => ({
       kind: 'codex-app-server',
       config: {
         ...common,
@@ -152,6 +185,17 @@ remote_plugin = false
           ...codexPermissions(permissionMode),
           // why: a repository's own `.codex/config.toml` outranks the one in its home, not this.
           config: {
+            ...('gateway' in access
+              ? {
+                  model_provider: 'gateway',
+                  'model_providers.gateway': {
+                    name: 'Gateway',
+                    base_url: access.gateway.url,
+                    wire_api: 'responses',
+                    env_key: 'AGENT_GATEWAY_TOKEN',
+                  },
+                }
+              : {}),
             web_search: codexWebSearch(webSearch),
             'features.apps': false,
             // why: a goal has Codex start turns nobody sent.
@@ -166,19 +210,31 @@ remote_plugin = false
   gemini: {
     bin: 'agy',
     addresses: ['daily-cloudcode-pa.googleapis.com:443', 'oauth2.googleapis.com:443'],
-    home: ({ refreshToken }, _home, webSearch) => ({
+    home: (access, { model }, webSearch) => ({
       files: {
-        ...antigravityLoginFiles(refreshToken),
+        ...('gateway' in access ? {} : antigravityLoginFiles(access.refreshToken)),
         [`.gemini/config/agents/${GEMINI_AGENT}.md`]: geminiAgentFile(webSearch),
       },
-      env: {},
+      env: {
+        ...('gateway' in access
+          ? {
+              AGY_LLM_GATEWAY_URL: access.gateway.url,
+              AGY_LLM_GATEWAY_API_KEY: access.gateway.token,
+              // why: without its models named it asks the proxy for a list.
+              AGY_LLM_GATEWAY_MODELS: model,
+            }
+          : {}),
+      },
     }),
-    session: (common, permissionMode) => ({
+    session: (access, common, permissionMode) => ({
       kind: 'acp',
       // why: `agyAcpLaunch` turns bypass into a flag that skips the CLI's own checks; the session
       // answering each request is enough.
       config: {
         ...agyAcpLaunch({ ...common, agent: GEMINI_AGENT, disableTelemetry: true }),
+        ...('gateway' in access
+          ? { stripEnv: AGY_COMPETING_ENV.filter((key) => !key.startsWith('AGY_LLM_GATEWAY_')) }
+          : {}),
         permissionMode,
       },
     }),
@@ -186,13 +242,17 @@ remote_plugin = false
 };
 
 const agentOf = <Runtime extends AgentRuntime>(runtime: Runtime) =>
-  AGENTS[runtime] as unknown as Agent<AgentLogin>;
+  AGENTS[runtime] as unknown as Agent<AgentAccess>;
 
 /** The program that runs an account's agent. */
 export const agentBinary = (runtime: AgentRuntime) => AGENTS[runtime].bin;
 
-/** The addresses an account's agent has to reach, as `host:port`. The rest may be closed to it. */
-export const agentAddresses = (runtime: AgentRuntime) => AGENTS[runtime].addresses;
+/** The addresses an agent has to reach, as `host:port`. The rest may be closed to it. */
+export function agentAddresses(access: AgentAccess | { runtime: AgentRuntime }): readonly string[] {
+  if (!('gateway' in access)) return AGENTS[access.runtime].addresses;
+  const { hostname, port, protocol } = new URL(access.gateway.url);
+  return [`${hostname}:${port || (protocol === 'https:' ? 443 : 80)}`];
+}
 
 // why: the XDG variables would have an agent read its settings outside its own home.
 const outside = (key: string) =>
@@ -203,12 +263,13 @@ const outside = (key: string) =>
  * on another machine for one. `createAgentSession` does both.
  */
 export function agentLaunch(options: AgentOptions): AgentLaunch {
-  const { login, home, webSearch = false, permissionMode = 'default', instructions } = options;
-  const agent = agentOf(login.runtime);
-  const { files, env: signsIn } = agent.home(login, home, webSearch);
+  const { access, home, webSearch = false, permissionMode = 'default', instructions } = options;
+  const agent = agentOf(access.runtime);
+  const { files, env: signsIn } = agent.home(access, options, webSearch);
   const env = { HOME: home, ...signsIn };
   const dropped = Object.keys({ ...inheritedProcessEnv(), ...options.env }).filter(outside);
   const session = agent.session(
+    access,
     {
       cwd: options.cwd,
       model: options.model,
@@ -238,7 +299,7 @@ export function writeAgentHome(home: string, files: AgentHome['files']) {
   }
 }
 
-/** A session with whichever agent the login belongs to. The caller removes `home` when it is done. */
+/** A session with whichever agent `access` is for. The caller removes `home` when it is done. */
 export function createAgentSession(options: AgentOptions): HarnessSession {
   const { files, kind, config } = agentLaunch(options);
   writeAgentHome(options.home, files);
