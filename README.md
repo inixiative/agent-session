@@ -317,6 +317,10 @@ if (tokens.refreshToken) writeAntigravityLogin('/var/run/agy-home', tokens.refre
 
 **Footprint (`v0.31.1`):** 21,953 lines (812 KB) of production TypeScript across 37 files in `src/`; 18,853 lines (696 KB) across 39 TypeScript files in `tests/` (620 tests, 4,986 assertions across 34 test files).
 
+## Contributing
+
+Contributions are welcome. Read the [contributing guide](https://github.com/inixiative/.github/blob/main/CONTRIBUTING.md) before you open a pull request. Aron Greenspan and the inixiative project own all inixiative work, and merged contributions become theirs under the contributor agreement.
+
 ## License
 
 MIT
