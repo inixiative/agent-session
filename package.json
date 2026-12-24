@@ -1,6 +1,6 @@
 {
   "name": "@inixiative/agent-session",
-  "version": "0.31.3",
+  "version": "0.31.4",
   "description": "Drive coding-agent CLIs as persistent, streaming, event-captured sessions over interchangeable transports, with primed decision sessions, subscription pools, routing, limit polling and continuity.",
   "type": "module",
   "main": "src/index.ts",
@@ -46,7 +46,7 @@
   "dependencies": {
     "@inixiative/json-rules": "^4.15.6",
     "@inixiative/secret-scratch": "^0.1.0",
-    "@muse-code/sdk": "1.5.4",
+    "@muse-code/sdk": "1.5.5",
     "zod": "4.6.7"
   },
   "devDependencies": {
