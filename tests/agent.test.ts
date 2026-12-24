@@ -194,6 +194,33 @@ test('the relay adds a fresh token to each call, and drops the one the agent sen
     ['/gateway/run/v1/messages?beta=true', 'Bearer token-1', undefined, 'one'],
     ['/gateway/run/v1/messages?beta=true', 'Bearer token-2', undefined, 'two'],
   ]);
+  await proxy.stop(true);
+  const lost = await fetch('http://box/v1/messages', { unix: socket } as RequestInit);
+  expect([lost.status, await lost.text()]).toEqual([502, 'The proxy could not be reached']);
+  relay.stop(true);
+});
+
+test('the relay waits out a model that goes quiet in the middle of an answer', async () => {
+  const proxy = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          async start(stream) {
+            stream.enqueue('first ');
+            await Bun.sleep(13_000);
+            stream.enqueue('last');
+            stream.close();
+          },
+        }),
+      ),
+  });
+  const socket = join(home, 'quiet.sock');
+  const url = `http://127.0.0.1:${proxy.port}`;
+  const relay = serveGatewayRelay({ url, token: () => 'token', socket });
+  const answer = await fetch('http://box/v1/messages', { unix: socket } as RequestInit);
+  expect(await answer.text()).toBe('first last');
   relay.stop(true);
   proxy.stop(true);
-});
+}, 20_000);

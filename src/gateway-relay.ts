@@ -20,6 +20,10 @@ export function serveGatewayRelay({
 }) {
   return Bun.serve({
     unix: socket,
+    // why: a model can go quiet for minutes in the middle of an answer; Bun hangs up after ten seconds.
+    // Its types leave this out for a socket, where it works.
+    idleTimeout: 0 as unknown as undefined,
+    error: () => new Response('The proxy could not be reached', { status: 502 }),
     async fetch(request) {
       const { pathname, search } = new URL(request.url);
       const headers = new Headers(request.headers);

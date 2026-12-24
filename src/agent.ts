@@ -131,6 +131,9 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
         ...('gateway' in access
           ? {
               ANTHROPIC_AUTH_TOKEN: access.gateway.token,
+              ANTHROPIC_BASE_URL: access.gateway.url,
+              // why: a repository's settings can name a proxy, Bedrock or Vertex address, which would be sent the token.
+              CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
               // why: a proxy drops the headers these need, and their fields are refused without them.
               CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
             }
@@ -141,12 +144,11 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
       kind: 'claude-cli',
       config: {
         ...common,
-        // why: a repository's own settings can name another address, which would be sent the login.
         settings: {
-          env: {
-            ANTHROPIC_BASE_URL:
-              'gateway' in access ? access.gateway.url : 'https://api.anthropic.com',
-          },
+          // why: a repository's own settings can name another address, which would be sent the login.
+          ...('gateway' in access
+            ? {}
+            : { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }),
           permissions: { deny: webSearch ? [] : ['WebSearch', 'WebFetch'] },
           // why: a skill's commands run with no tool call to show for them.
           disableSkillShellExecution: true,
