@@ -1014,8 +1014,9 @@ export class CodexAppServerSession implements HarnessSession {
   private _fileChanges = new Map<string, readonly CodexFileChange[]>();
   /** Child threads this session's turns spawned (collab `spawnAgent`), to the spawning item's id. */
   private _children = new Map<string, string>();
-  /** Helper agents' tool calls already shown, by thread and item. */
-  private _helperItems = new Set<string>();
+  /** Tool calls outside the sent turn that were already shown, by thread and item. */
+  private _outsideItems = new Map<string, { input: unknown; completed: boolean }>();
+  private _typed = 0;
   private _items = new Map<
     string,
     {
@@ -1580,18 +1581,20 @@ export class CodexAppServerSession implements HarnessSession {
       return this._childEvents(method, params, threadId, spawnedBy, turn, item, unowned);
     if (!threadId || threadId !== this._externalSessionId) {
       // why: the process is this session's alone, so a thread nobody announced is a helper's own
-      // helper, or one that came back. What it does still shows.
-      const calls = this._helperCalls(method, params, item);
-      return calls
-        ? calls.map((event) => ({ threadId, itemId, correlation: 'unknown' as const, ...event }))
-        : unowned('foreign-session');
+      // helper, or one that came back.
+      return this._callsOutsideTurn(method, params, item, 'subagent') ?? unowned('foreign-session');
     }
-    if (!a || this._appAdmission !== a.admissionId) return unowned('no-admission');
+    // why: Codex can go on working outside the turn it was sent. What it does still shows.
+    const outsideTurn = (reason: NonNullable<SessionEvent['unattributedReason']>) =>
+      this._callsOutsideTurn(method, params, item, reason) ?? unowned(reason);
+    if (!a || this._appAdmission !== a.admissionId) return outsideTurn('no-admission');
     if (turnId && this._seenTerminals.has(turnId))
-      return unowned(method === 'turn/completed' ? 'duplicate-terminal' : 'after-terminal');
+      return method === 'turn/completed'
+        ? unowned('duplicate-terminal')
+        : outsideTurn('after-terminal');
     if (method === 'turn/started' && turn?.status === 'inProgress' && !a.identity.turnId)
       a.identity = { ...a.identity, threadId, turnId: turn.id, correlation: 'native-turn' };
-    if (!turnId || turnId !== a.identity.turnId) return unowned('foreign-turn');
+    if (!turnId || turnId !== a.identity.turnId) return outsideTurn('foreign-turn');
     const identity = { ...a.identity, threadId, turnId, ...(itemId ? { itemId } : {}) };
     const status = (): SessionEvent[] => [
       { ...identity, kind: 'native_status', timestamp: Date.now(), raw: { method } },
@@ -1657,7 +1660,8 @@ export class CodexAppServerSession implements HarnessSession {
         },
       ];
     }
-    if (method === TYPED) return typedEvents(params).map((event) => ({ ...identity, ...event }));
+    if (method === TYPED)
+      return this._typedEvents(params).map((event) => ({ ...identity, ...event }));
     if (method === 'item/fileChange/patchUpdated') {
       // Changes only feed the item's approval request; the event itself stays a diagnostic.
       if (itemId && this._fileChanges.has(itemId))
@@ -1748,6 +1752,14 @@ export class CodexAppServerSession implements HarnessSession {
           return unowned('unrecognized-event');
         this._items.set(itemId, { type: item.type, completed: true });
         return [{ ...identity, kind: 'text', timestamp: Date.now(), text: item.text }];
+      }
+      const shown = codexTool(item);
+      if (shown && method === 'item/completed' && !this._items.has(itemId)) {
+        this._items.set(itemId, { type: item.type, completed: true });
+        return codexToolEvents(method, item, shown, undefined).map((event) => ({
+          ...identity,
+          ...event,
+        }));
       }
       if (item.type === 'commandExecution') {
         if (typeof item.command !== 'string') return unowned('malformed-tool');
@@ -1852,13 +1864,13 @@ export class CodexAppServerSession implements HarnessSession {
           },
         ];
       }
-      const tool = codexTool(item);
       // The conversation's own items (reasoning, a plan) keep identity and type only.
-      if (!tool) return unowned('unrecognized-event');
+      if (!shown) return unowned('unrecognized-event');
       const prior = this._items.get(itemId);
       if (method === 'item/started' ? prior : prior?.completed) return unowned('duplicate-tool');
-      this._items.set(itemId, { type: item.type, completed: method === 'item/completed' });
-      return codexToolEvents(method, item, tool, !prior).map((event) => ({
+      const completed = method === 'item/completed';
+      this._items.set(itemId, { type: item.type, input: shown.toolInput, completed });
+      return codexToolEvents(method, item, shown, prior).map((event) => ({
         ...identity,
         ...event,
       }));
@@ -1866,22 +1878,54 @@ export class CodexAppServerSession implements HarnessSession {
     return method === 'turn/started' ? status() : unowned('unrecognized-event');
   }
 
-  /** A helper agent's tool calls, each once: its work can outlast the turn that started it. */
-  private _helperCalls(
+  /** Tool calls made outside the turn this session sent, each once; undefined for anything else. */
+  private _callsOutsideTurn(
     method: string,
     params: Record<string, unknown> | undefined,
     item: Record<string, unknown> | undefined,
+    unattributedReason: NonNullable<SessionEvent['unattributedReason']>,
   ): SessionEvent[] | undefined {
-    const tag = (events: SessionEvent[]) =>
-      events.map((event) => ({ ...event, unattributedReason: 'subagent' as const }));
-    if (method === TYPED) return tag(typedEvents(params));
+    const { threadId, turnId } = params ?? {};
+    const of = (itemId: unknown) => ({
+      ...(typeof threadId === 'string' ? { threadId } : {}),
+      ...(typeof turnId === 'string' ? { turnId } : {}),
+      ...(typeof itemId === 'string' ? { itemId } : {}),
+      correlation: 'unknown' as const,
+    });
+    if (method === TYPED)
+      return this._typedEvents(params).map((event) => ({
+        ...of(params?.itemId),
+        ...event,
+        unattributedReason,
+      }));
     if (!item || (method !== 'item/started' && method !== 'item/completed')) return undefined;
     const tool = codexTool(item);
     if (!tool) return undefined;
-    const call = `${params?.threadId}/${item.id}`;
-    const unseen = !this._helperItems.has(call);
-    this._helperItems.add(call);
-    return tag(codexToolEvents(method, item, tool, unseen));
+    const call = `${threadId}/${item.id}`;
+    const prior =
+      this._outsideItems.get(call) ??
+      (threadId === this._externalSessionId ? this._items.get(String(item.id)) : undefined);
+    const completed = method === 'item/completed';
+    if (completed ? prior?.completed : prior) return [];
+    this._outsideItems.set(call, { input: tool.toolInput, completed });
+    return codexToolEvents(method, item, tool, prior).map((event) => ({
+      ...of(item.id),
+      ...event,
+      unattributedReason,
+    }));
+  }
+
+  /** What an agent types into a program it left running. Nothing typed is only a wait for output. */
+  private _typedEvents(params: Record<string, unknown> | undefined): SessionEvent[] {
+    if (typeof params?.stdin !== 'string' || !params.stdin) return [];
+    const timestamp = Date.now();
+    // why: every one carries the program's own item id, and each is a call of its own.
+    const call = { toolName: 'write_stdin', itemId: `${params.itemId}/stdin-${++this._typed}` };
+    return [
+      { ...call, kind: 'tool_use', timestamp, toolInput: { stdin: params.stdin } },
+      // The program's own command carries whatever it prints.
+      { ...call, kind: 'tool_result', timestamp, toolOutputOmitted: true, toolError: false },
+    ];
   }
 
   /**
@@ -1906,13 +1950,8 @@ export class CodexAppServerSession implements HarnessSession {
       typeof item.text === 'string'
     )
       return [{ ...base, kind: 'text', text: item.text }];
-    const calls = this._helperCalls(method, params, item);
-    if (calls)
-      return calls.map((event) => ({
-        ...base,
-        ...(typeof item?.id === 'string' ? { itemId: item.id } : {}),
-        ...event,
-      }));
+    const calls = this._callsOutsideTurn(method, params, item, 'subagent');
+    if (calls) return calls.map((event) => ({ ...event, ...tag }));
     if (method === 'turn/completed' && turn && turn.status !== 'inProgress')
       return [
         {
@@ -2027,56 +2066,66 @@ type CodexTool = Pick<
   'toolName' | 'toolServer' | 'toolMethod' | 'toolInput' | 'toolInputOmitted'
 >;
 
+const UNRECOGNIZED: CodexTool = {
+  toolName: 'unrecognized',
+  toolInputOmitted: 'Not a tool this package reads',
+};
+
 /** The tool call an item is. A type Codex adds later still shows, unnamed. */
 function codexTool(item: Record<string, unknown>): CodexTool | undefined {
   if (typeof item.type !== 'string' || CODEX_CONVERSATION_ITEMS.has(item.type)) return undefined;
   switch (item.type) {
     case 'commandExecution':
       return { toolName: 'shell', toolInput: { command: String(item.command ?? '') } };
-    case 'fileChange':
-      return { toolName: 'apply_patch', toolInput: { changes: fileChanges(item.changes) } };
+    case 'fileChange': {
+      const changes = fileChanges(item.changes);
+      const whole = Array.isArray(item.changes) && changes.length === item.changes.length;
+      return {
+        toolName: 'apply_patch',
+        ...(whole
+          ? { toolInput: { changes } }
+          : { toolInputOmitted: 'A change could not be read' }),
+      };
+    }
     case 'webSearch':
       return { toolName: 'web_search', toolInput: { query: String(item.query ?? '') } };
     case 'imageView':
       return { toolName: 'view_image', toolInput: { path: String(item.path ?? '') } };
     case 'mcpToolCall':
+      if (typeof item.server !== 'string' || typeof item.tool !== 'string') return UNRECOGNIZED;
       return {
         toolName: `mcp__${item.server}__${item.tool}`,
-        toolServer: String(item.server),
-        toolMethod: String(item.tool),
+        toolServer: item.server,
+        toolMethod: item.tool,
         ...publicMcpArguments(item.arguments),
       };
     case 'dynamicToolCall':
-      return { toolName: String(item.tool), ...publicMcpArguments(item.arguments) };
+      return { toolName: `dynamic__${item.tool}`, ...publicMcpArguments(item.arguments) };
+    case 'functionCallOutput':
+      return {
+        toolName: `function__${item.name}`,
+        toolInputOmitted: 'Codex sends only its output',
+      };
     case 'imageGeneration':
       return { toolName: 'image_generation', toolInputOmitted: 'Not read' };
     case 'sleep':
       return { toolName: 'sleep', toolInput: {} };
     default:
-      return { toolName: 'unrecognized', toolInputOmitted: 'Not a tool this package reads' };
+      return UNRECOGNIZED;
   }
 }
 
 const TYPED = 'item/commandExecution/terminalInteraction';
 
-/** What an agent types into a program it left running. Nothing typed is only a wait for output. */
-function typedEvents(params: Record<string, unknown> | undefined): SessionEvent[] {
-  const timestamp = Date.now();
-  if (typeof params?.stdin !== 'string' || !params.stdin) return [];
-  const toolName = 'write_stdin';
-  return [
-    { kind: 'tool_use', timestamp, toolName, toolInput: { stdin: params.stdin } },
-    // The program's own command carries whatever it prints.
-    { kind: 'tool_result', timestamp, toolName, toolOutputOmitted: true, toolError: false },
-  ];
-}
-
-/** A tool item's start and end. One first seen at its end still gives its call. */
+/**
+ * A tool item's start and end. One first seen at its end still gives its call, and so does an edit
+ * that grew after it started.
+ */
 function codexToolEvents(
   method: string,
   item: Record<string, unknown>,
   tool: CodexTool,
-  unseen: boolean,
+  started: { readonly input?: unknown } | undefined,
 ): SessionEvent[] {
   const timestamp = Date.now();
   const call: SessionEvent = { kind: 'tool_use', timestamp, ...tool };
@@ -2098,7 +2147,8 @@ function codexToolEvents(
       ['failed', 'declined'].includes(String(item.status)) ||
       (typeof item.exitCode === 'number' && item.exitCode !== 0),
   };
-  return unseen ? [call, result] : [result];
+  const grew = item.type === 'fileChange' && !isDeepStrictEqual(started?.input, tool.toolInput);
+  return !started || grew ? [call, result] : [result];
 }
 
 function publicMcpArguments(value: unknown): Pick<SessionEvent, 'toolInput' | 'toolInputOmitted'> {

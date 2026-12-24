@@ -55,10 +55,10 @@ const search: Reader = (input) =>
   text(input.pattern)
     ? { kind: 'search', pattern: text(input.pattern), paths: texts(input.path) }
     : unknown;
-const ask: Reader = (input) => ({
-  kind: 'ask',
-  questions: texts(...records(input.questions).map(({ question }) => question)),
-});
+const ask: Reader = (input) => {
+  const questions = texts(...records(input.questions).map(({ question }) => question));
+  return questions.length ? { kind: 'ask', questions } : unknown;
+};
 const web: Reader = () => ({ kind: 'web' });
 const internal: Reader = () => ({ kind: 'internal' });
 
@@ -74,6 +74,9 @@ const claude: Record<string, Reader> = {
   WebFetch: web,
   WebSearch: web,
   AskUserQuestion: ask,
+  // why: a skill can run commands that no call shows, unless the session's settings forbid it, as
+  // `agentLaunch` does. What it loads is instructions.
+  Skill: internal,
   ...Object.fromEntries(
     [
       'Agent',
@@ -83,7 +86,6 @@ const claude: Record<string, Reader> = {
       'KillShell',
       'ListAgents',
       'SendMessage',
-      'Skill',
       'Task',
       'TaskCreate',
       'TaskGet',
@@ -123,7 +125,13 @@ const gemini: Record<string, Reader> = {
   edit_file: write('Path', 'Replacement'),
   search_web: web,
   ask_question: ask,
-  manage_task: internal,
+  // Watches a program left running, stops it, or types into it.
+  manage_task: (input) =>
+    input.Action === 'send_input'
+      ? command('Input')(input)
+      : ['list', 'status', 'kill'].includes(String(input.Action))
+        ? { kind: 'internal' }
+        : unknown,
   update_steps: internal,
 };
 

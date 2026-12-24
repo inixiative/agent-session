@@ -6,6 +6,7 @@ import {
   codexPermissions,
   type ToolRequest,
   TRANSPORTS,
+  toolCallOf,
 } from '../src';
 import { fakeProcess, tick } from './helpers/fake-process';
 
@@ -885,6 +886,59 @@ describe('Codex app-server approvals', () => {
     expect(ends.map(({ toolError }) => toolError)).toEqual([false, false, false, true, false]);
     expect(ends[1]?.toolOutput).toContain('heron');
     expect(result.events.some(({ parentToolUseId }) => parentToolUseId)).toBe(false);
+  });
+
+  test('what Codex does outside the turn it was sent still shows, each call once', async () => {
+    const c = codex();
+    await c.session.start();
+    const first = c.session.send('work');
+    await tick(10);
+    c.finish();
+    await first;
+    const send = (method: string, params: Record<string, unknown>) =>
+      c.fake.io.emit({ method, params: { threadId: c.threadId, turnId: 'its-own', ...params } });
+    const command = { type: 'commandExecution', id: 'late', command: 'cat answer.txt' };
+    send('item/started', { item: { ...command, status: 'inProgress' } });
+    send('item/started', { item: { ...command, status: 'inProgress' } });
+    const typed = { itemId: 'late', processId: '1' };
+    send('item/commandExecution/terminalInteraction', { ...typed, stdin: 'one\n' });
+    send('item/commandExecution/terminalInteraction', { ...typed, stdin: 'two\n' });
+    send('item/completed', { item: { ...command, status: 'completed', exitCode: 0 } });
+    await tick(10);
+    const calls = c.session.events.filter(({ kind }) => kind === 'tool_use');
+    expect(calls.map(({ toolName, toolInput }) => [toolName, toolInput])).toEqual([
+      ['shell', { command: 'cat answer.txt' }],
+      ['write_stdin', { stdin: 'one\n' }],
+      ['write_stdin', { stdin: 'two\n' }],
+    ]);
+    expect(new Set(calls.map(({ itemId }) => itemId)).size).toBe(3);
+    expect(calls.every(({ unattributedReason }) => unattributedReason === 'no-admission')).toBe(
+      true,
+    );
+  });
+
+  test('a call first seen at its end, or an edit that grew, shows in full', async () => {
+    const c = codex();
+    await c.session.start();
+    const pending = c.session.send('work');
+    await tick(10);
+    const item = (method: string, value: Record<string, unknown>) =>
+      c.fake.io.emit({
+        method: `item/${method}`,
+        params: { threadId: c.threadId, turnId: 'turn-1', item: value },
+      });
+    item('completed', { type: 'commandExecution', id: 'x', command: 'ls', status: 'completed' });
+    const change = (path: string) => ({ path, kind: { type: 'add' }, diff: 'a\n' });
+    const edit = { type: 'fileChange', id: 'edit' };
+    item('started', { ...edit, changes: [change('a.ts')], status: 'inProgress' });
+    item('completed', { ...edit, changes: [change('a.ts'), change('b.ts')], status: 'completed' });
+    item('completed', { ...edit, id: 'odd', changes: [{ path: 'c.ts', kind: { type: 'new' } }] });
+    await tick(10);
+    c.finish();
+    await pending;
+    const calls = c.session.events.filter(({ kind }) => kind === 'tool_use').map(toolCallOf);
+    expect(calls.map((call) => call?.kind)).toEqual(['command', 'write', 'write', 'unknown']);
+    expect(calls[2]).toMatchObject({ files: [{ path: 'a.ts' }, { path: 'b.ts' }] });
   });
 
   test('with no gate an approval is declined; other server requests stay refused', async () => {

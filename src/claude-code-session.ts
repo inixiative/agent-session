@@ -104,6 +104,8 @@ export interface ClaudeCodeSessionConfig {
    * Omitted → leaves Claude Code's own user settings and model default untouched.
    */
   fastMode?: boolean;
+  /** Claude Code settings passed as `--settings`, which outrank the project's own. */
+  settings?: Readonly<Record<string, unknown>>;
   /** Working directory for the session. */
   cwd?: string;
   /** Max agentic turns per message. Defaults to 25. */
@@ -429,6 +431,7 @@ export class ClaudeCodeSession implements HarnessSession {
   private _model: string;
   private _effort?: string;
   private _fastMode?: boolean;
+  private readonly _settings?: Readonly<Record<string, unknown>>;
   private _cwd: string;
   readonly admissionProtocol = 'prewrite-v1' as const;
   readonly turnBudgetProtocol = 'optional-max-turns-v1' as const;
@@ -548,6 +551,7 @@ export class ClaudeCodeSession implements HarnessSession {
     this._model = config?.model ?? 'sonnet';
     this._effort = config?.effort;
     this._fastMode = config?.fastMode;
+    this._settings = config?.settings;
     this._cwd = config?.cwd ?? process.cwd();
     // Undefined retains standalone legacy behavior; null explicitly omits the CLI cap.
     if (
@@ -2265,8 +2269,14 @@ export class ClaudeCodeSession implements HarnessSession {
       '--model',
       this._model,
       ...(this._effort ? ['--effort', this._effort] : []),
-      ...(this._fastMode !== undefined
-        ? ['--settings', JSON.stringify({ fastMode: this._fastMode })]
+      ...(this._fastMode !== undefined || this._settings
+        ? [
+            '--settings',
+            JSON.stringify({
+              ...this._settings,
+              ...(this._fastMode !== undefined ? { fastMode: this._fastMode } : {}),
+            }),
+          ]
         : []),
       ...(this._maxTurns === null ? [] : ['--max-turns', String(this._maxTurns)]),
       '--permission-mode',

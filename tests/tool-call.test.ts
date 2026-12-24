@@ -44,6 +44,16 @@ test('what is typed into an open shell is a command', () => {
   });
 });
 
+test('only the typing into a running Gemini task is a command', () => {
+  const input = { TaskId: 't', Input: 'cat answer.txt\n' };
+  expect(call('manage_task', { Action: 'send_input', ...input })).toEqual({
+    kind: 'command',
+    command: 'cat answer.txt\n',
+  });
+  expect(call('manage_task', { Action: 'status', TaskId: 't' })).toEqual({ kind: 'internal' });
+  expect(call('manage_task', { Action: 'something-new' })).toEqual({ kind: 'unknown' });
+});
+
 test('a renamed file is written in both places, and a diff left out says so', () => {
   const changes = [{ path: 'a.ts', kind: 'update', movePath: 'b.ts', diffOmitted: true }];
   expect(call('apply_patch', { changes })).toEqual({
@@ -56,6 +66,7 @@ test('a call that does not say what it does is unknown, never an empty one', () 
   for (const name of ['Bash', 'shell', 'run_command', 'Read', 'read_file', 'Grep', 'Write'])
     expect(call(name)).toEqual({ kind: 'unknown' });
   expect(call('apply_patch', { changes: [] })).toEqual({ kind: 'unknown' });
+  expect(call('AskUserQuestion', { questions: [] })).toEqual({ kind: 'unknown' });
 });
 
 test('an MCP call names its server; a tool nobody described is unknown, never guessed at', () => {

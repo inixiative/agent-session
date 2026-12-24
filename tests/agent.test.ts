@@ -40,8 +40,10 @@ const options = (login: AgentLogin, more: Partial<AgentOptions> = {}): AgentOpti
   model: 'a-model',
   ...more,
 });
-const said = (login: AgentLogin, more: Partial<AgentOptions> = {}) =>
-  Object.values(agentLaunch(options(login, more)).files).join('\n');
+const said = (login: AgentLogin, more: Partial<AgentOptions> = {}) => {
+  const { files, config } = agentLaunch(options(login, more));
+  return [...Object.values(files), JSON.stringify(config)].join('\n');
+};
 
 test.each(
   everyAgent,
@@ -101,8 +103,27 @@ test('the web is off unless it is asked for', () => {
 
 test("what the account's owner linked to it stays out of reach", () => {
   expect(agentLaunch(options(logins.claude)).env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
-  expect(said(logins.codex)).toMatch(/apps = false\nplugins = false\nremote_plugin = false/);
+  for (const feature of ['apps', 'plugins', 'remote_plugin'])
+    expect(said(logins.codex)).toContain(`"features.${feature}":false`);
   expect(said(logins.gemini)).toMatch(/plugins: \[\]\nmcpServers: \[\]/);
+});
+
+test("a project's own settings cannot send Claude's login elsewhere or run a skill's commands", async () => {
+  let argv: readonly string[] = [];
+  const session = createAgentSession(
+    options(logins.claude, {
+      spawn: (command) => {
+        argv = command;
+        return fakeProcess().proc;
+      },
+    }),
+  );
+  await Promise.race([session.start().catch(() => {}), tick(20)]);
+  expect(JSON.parse(argv[argv.indexOf('--settings') + 1] ?? '')).toMatchObject({
+    env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' },
+    disableSkillShellExecution: true,
+  });
+  session.kill();
 });
 
 test('Gemini is never started with the flag that skips its own checks', () => {

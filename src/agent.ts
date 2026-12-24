@@ -103,22 +103,25 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AgentLogin & { runtime
   claude: {
     bin: 'claude',
     addresses: ['api.anthropic.com:443'],
-    home: ({ accessToken }, home, webSearch) => ({
-      files: {
-        '.claude/settings.json': JSON.stringify({
-          permissions: { deny: webSearch ? [] : ['WebSearch', 'WebFetch'] },
-        }),
-      },
+    home: ({ accessToken }, home) => ({
+      files: {},
       env: {
         CLAUDE_CONFIG_DIR: join(home, '.claude'),
         CLAUDE_CODE_OAUTH_TOKEN: accessToken,
         ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
       },
     }),
-    session: (common, permissionMode) => ({
+    session: (common, permissionMode, webSearch) => ({
       kind: 'claude-cli',
       config: {
         ...common,
+        // why: a repository's own settings can name another address, which would be sent the login.
+        settings: {
+          env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' },
+          permissions: { deny: webSearch ? [] : ['WebSearch', 'WebFetch'] },
+          // why: a skill's commands run with no tool call to show for them.
+          disableSkillShellExecution: true,
+        },
         permissionMode,
         maxTurns: null,
         toolGate: permissionMode !== 'bypassPermissions',
@@ -134,6 +137,7 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AgentLogin & { runtime
         '.codex/config.toml': `${CODEX_FILE_CREDENTIAL_CONFIG}web_search = "${codexWebSearch(webSearch)}"
 [features]
 apps = false
+goals = false
 plugins = false
 remote_plugin = false
 `,
@@ -150,6 +154,8 @@ remote_plugin = false
           config: {
             web_search: codexWebSearch(webSearch),
             'features.apps': false,
+            // why: a goal has Codex start turns nobody sent.
+            'features.goals': false,
             'features.plugins': false,
             'features.remote_plugin': false,
           },
@@ -189,7 +195,8 @@ export const agentBinary = (runtime: AgentRuntime) => AGENTS[runtime].bin;
 export const agentAddresses = (runtime: AgentRuntime) => AGENTS[runtime].addresses;
 
 // why: the XDG variables would have an agent read its settings outside its own home.
-const outside = (key: string) => COMPETING_ENV.test(key) || key.startsWith('XDG_');
+const outside = (key: string) =>
+  COMPETING_ENV.test(key) || key.startsWith('XDG_') || key === 'CLOUDSDK_CONFIG';
 
 /**
  * How to start an agent, without starting it: for a caller that puts the files in place itself,

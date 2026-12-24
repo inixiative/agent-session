@@ -63,7 +63,9 @@ session.onEvent((event) => check(toolCallOf(event)));
 
 - **`webSearch`** is off unless asked for. Each switch was checked on the real CLI on 2026-12-24 (Claude Code 2.1.358, Codex 0.179.0, `agy` 1.6.4), one run each: with it off the agent said it had no web search and called none. It switches off the provider's own tool; a shell with a network can still reach the web. A repository's own Codex settings cannot turn it back on.
 - **Connectors.** A lent account lends its model. Apps its owner linked to it stay off, because an agent's access comes from its Signet.
-- **Environment.** Variables that would sign the agent in as somebody else or send its calls elsewhere are dropped, inherited or passed in `env`.
+- **Environment.** Every variable the agents' own programs read (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `CODEX_*`, `OPENAI_*` and Antigravity's) is dropped, inherited or passed in `env`: any of them may sign the agent in as somebody else or send its calls elsewhere. `launch.env` holds only what the agent needs; a caller starting it elsewhere adds its own.
+- **A project's own settings** cannot send Claude's login to another address, and a skill's own commands do not run, because no tool call would show them. Closing the network to `agentAddresses` is what keeps a login in: an agent with a shell can read the one it runs on.
+- **Codex goals** are off. A goal has Codex start turns nobody sent.
 - **`agentLaunch(options)`** gives the same files, environment and session config without writing or starting anything, for a caller that puts them on another machine.
 - **`toolCallOf(event)`** says what a `tool_use` did, whichever agent made it: `command`, `read`, `search`, `write`, `web`, `ask`, `mcp`, `internal`, or `unknown`, which is also what a call reads as when it did not say what it does. The native name and input stay on the event. It describes a call; it is never the permission check.
 - **Gemini** runs with a fixed list of tools (read, write, edit, command, ask). `bypassPermissions` answers its requests in the session and never passes the CLI's own skip flag.
