@@ -6,6 +6,7 @@ import {
   codexPermissions,
   type ToolRequest,
   TRANSPORTS,
+  toolCallOf,
 } from '../src';
 import { fakeProcess, tick } from './helpers/fake-process';
 
@@ -819,6 +820,125 @@ describe('Codex app-server approvals', () => {
     });
     c.finish();
     await pending;
+  });
+
+  test("edits, searches and a helper agent's own calls all reach the event stream", async () => {
+    const c = codex();
+    await c.session.start();
+    const pending = c.session.send('work');
+    await tick(10);
+    const item = (
+      method: 'started' | 'completed',
+      value: Record<string, unknown>,
+      threadId = c.threadId,
+      turnId = 'turn-1',
+    ) => c.fake.io.emit({ method: `item/${method}`, params: { threadId, turnId, item: value } });
+    const edit = {
+      type: 'fileChange',
+      id: 'edit',
+      changes: [{ path: '/work/a.ts', kind: { type: 'add' }, diff: 'a\n' }],
+    };
+    item('started', { ...edit, status: 'inProgress' });
+    item('completed', { ...edit, status: 'completed' });
+    item('started', { type: 'webSearch', id: 'search', query: '', action: null });
+    item('completed', { type: 'webSearch', id: 'search', query: 'heron', action: null });
+    item('completed', { type: 'brandNewTool', id: 'new' });
+    item('started', {
+      type: 'subAgentActivity',
+      id: 'spawn',
+      kind: 'started',
+      agentThreadId: 'child',
+      agentPath: '/root/reader',
+    });
+    const command = { type: 'commandExecution', id: 'cat', command: 'cat note.txt' };
+    item('started', { ...command, status: 'inProgress' }, 'child', 'child-turn');
+    item(
+      'completed',
+      { ...command, status: 'completed', exitCode: 1, aggregatedOutput: 'missing' },
+      'child',
+      'child-turn',
+    );
+    // Codex announces a helper's own helper only in the helper's thread.
+    item('started', { ...command, id: 'deep', status: 'inProgress' }, 'grandchild', 'deep-turn');
+    const typed = (stdin: string) =>
+      c.fake.io.emit({
+        method: 'item/commandExecution/terminalInteraction',
+        params: { threadId: c.threadId, turnId: 'turn-1', itemId: 'sh', processId: '1', stdin },
+      });
+    typed('cat answer.txt\n');
+    typed('');
+    await tick(10);
+    c.finish();
+    const result = await pending;
+    expect(
+      c.session.events
+        .filter(({ kind }) => kind === 'tool_use')
+        .map(({ toolName, unattributedReason }) => [toolName, unattributedReason]),
+    ).toEqual([
+      ['apply_patch', undefined],
+      ['web_search', undefined],
+      ['unrecognized', undefined],
+      ['shell', 'subagent'],
+      ['shell', 'subagent'],
+      ['write_stdin', undefined],
+    ]);
+    const ends = c.session.events.filter(({ kind }) => kind === 'tool_result');
+    expect(ends.map(({ toolError }) => toolError)).toEqual([false, false, false, true, false]);
+    expect(ends[1]?.toolOutput).toContain('heron');
+    expect(result.events.some(({ parentToolUseId }) => parentToolUseId)).toBe(false);
+  });
+
+  test('what Codex does outside the turn it was sent still shows, each call once', async () => {
+    const c = codex();
+    await c.session.start();
+    const first = c.session.send('work');
+    await tick(10);
+    c.finish();
+    await first;
+    const send = (method: string, params: Record<string, unknown>) =>
+      c.fake.io.emit({ method, params: { threadId: c.threadId, turnId: 'its-own', ...params } });
+    const command = { type: 'commandExecution', id: 'late', command: 'cat answer.txt' };
+    send('item/started', { item: { ...command, status: 'inProgress' } });
+    send('item/started', { item: { ...command, status: 'inProgress' } });
+    const typed = { itemId: 'late', processId: '1' };
+    send('item/commandExecution/terminalInteraction', { ...typed, stdin: 'one\n' });
+    send('item/commandExecution/terminalInteraction', { ...typed, stdin: 'two\n' });
+    send('item/completed', { item: { ...command, status: 'completed', exitCode: 0 } });
+    await tick(10);
+    const calls = c.session.events.filter(({ kind }) => kind === 'tool_use');
+    expect(calls.map(({ toolName, toolInput }) => [toolName, toolInput])).toEqual([
+      ['shell', { command: 'cat answer.txt' }],
+      ['write_stdin', { stdin: 'one\n' }],
+      ['write_stdin', { stdin: 'two\n' }],
+    ]);
+    expect(new Set(calls.map(({ itemId }) => itemId)).size).toBe(3);
+    expect(calls.every(({ unattributedReason }) => unattributedReason === 'no-admission')).toBe(
+      true,
+    );
+  });
+
+  test('a call first seen at its end, or an edit that grew, shows in full', async () => {
+    const c = codex();
+    await c.session.start();
+    const pending = c.session.send('work');
+    await tick(10);
+    const item = (method: string, value: Record<string, unknown>) =>
+      c.fake.io.emit({
+        method: `item/${method}`,
+        params: { threadId: c.threadId, turnId: 'turn-1', item: value },
+      });
+    item('completed', { type: 'commandExecution', id: 'x', command: 'ls', status: 'completed' });
+    const change = (path: string) => ({ path, kind: { type: 'add' }, diff: 'a\n' });
+    const edit = { type: 'fileChange', id: 'edit' };
+    item('started', { ...edit, changes: [change('a.ts')], status: 'inProgress' });
+    item('completed', { ...edit, changes: [change('a.ts'), change('b.ts')], status: 'completed' });
+    item('completed', { ...edit, id: 'odd', changes: [{ path: 'c.ts', kind: { type: 'new' } }] });
+    await tick(10);
+    c.finish();
+    await pending;
+    const calls = c.session.events.filter(({ kind }) => kind === 'tool_use').map(toolCallOf);
+    expect(calls.map((call) => call?.kind)).toEqual(['command', 'write', 'write', 'unknown']);
+    expect(calls[2]).toMatchObject({ files: [{ path: 'a.ts' }, { path: 'b.ts' }] });
   });
 
   test('with no gate an approval is declined; other server requests stay refused', async () => {

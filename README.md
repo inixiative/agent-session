@@ -32,6 +32,21 @@ Requires **Bun `>= 1.4.4`** (uses `Bun.spawn`, Bun's pseudo-terminal for headles
 
 **Dependencies:** Four direct runtime dependencies install automatically: `@inixiative/json-rules` (`^4.15.1`), `@inixiative/secret-scratch` (`^0.1.0`), `@muse-code/sdk` (`1.5.5`), and `zod` (`4.6.7`). There are zero peer dependencies; `ClaudeAgentSdkSession` takes `@anthropic-ai/claude-agent-sdk`'s `query` function from the caller.
 
+## One call for any agent
+
+Hand `createAgentSession` a lent subscription login and it runs that provider's agent. Nothing in the call says which one:
+
+```ts
+import { createAgentSession, toolCallOf } from '@inixiative/agent-session';
+
+const session = createAgentSession({ login, home, cwd, model, effort, instructions });
+session.onEvent((event) => {
+  const call = toolCallOf(event); // { kind: 'command', command: 'bun test' }, from any of them
+});
+```
+
+Claude, Codex and Gemini work today. The provider's own web search is off unless you pass `webSearch: true`, and apps the account's owner linked to it are never reachable. How each one signs in and what it may reach is in [the reference](./docs/REFERENCE.md#one-way-to-run-any-agent).
+
 ## Persistent sessions and typed recovery
 
 Start one subprocess, send multiple turns over stdin, inspect the normalized `SessionEvent` stream, and handle missing native histories or retired models with typed helpers:

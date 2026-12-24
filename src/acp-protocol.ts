@@ -49,6 +49,11 @@ export const AGY_COMPETING_ENV: readonly string[] = Object.freeze([
   'AGY_ACP_CCPA_PROJECT',
   'AGY_ACP_ENABLE_OAUTH',
   'AGY_ACP_FORCE_FILE_STORAGE',
+  'AGY_ADC_AUTH',
+  'AGY_LLM_GATEWAY_URL',
+  'AGY_LLM_GATEWAY_API_KEY',
+  'GOOGLE_GEMINI_BASE_URL',
+  'CLOUD_CODE_URL',
 ]);
 
 export type AcpMcpServer =

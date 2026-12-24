@@ -62,8 +62,9 @@ export interface SignIn {
   cancel(): void;
 }
 
-const COMPETING_ENV = /^(ANTHROPIC_|OPENAI_|CODEX_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/;
-const CODEX_FILE_CREDENTIAL_CONFIG = 'cli_auth_credentials_store = "file"\n';
+/** What would sign Claude Code or Codex in as somebody else, or send its calls elsewhere. */
+export const COMPETING_ENV = /^(ANTHROPIC_|OPENAI_|CODEX_|CLAUDE_CODE_|CLAUDE_CONFIG_DIR$)/;
+export const CODEX_FILE_CREDENTIAL_CONFIG = 'cli_auth_credentials_store = "file"\n';
 const SETUP_TOKEN = /sk-ant-oat\d+-[A-Za-z0-9_-]{20,}/g;
 const SIGN_IN_URL = /https:\/\/[^\s"'<>]*(?:oauth|authorize|auth\.openai\.com)[^\s"'<>]*/i;
 const USER_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/;
@@ -149,25 +150,25 @@ export function linkCodexLogin(
   }
 }
 
-/** Puts a stored Codex login in a private `CODEX_HOME`. It holds no refresh token. */
-export function writeCodexLogin(
-  codexHome: string,
-  login: { idToken: string; accessToken: string; accountId: string },
-) {
-  writePrivateFile(
-    join(codexHome, 'auth.json'),
-    JSON.stringify({
-      OPENAI_API_KEY: null,
-      auth_mode: 'chatgpt',
-      tokens: {
-        id_token: login.idToken,
-        access_token: login.accessToken,
-        account_id: login.accountId,
-        refresh_token: '',
-      },
-      last_refresh: new Date().toISOString(),
-    }),
-  );
+type StoredCodexLogin = { idToken: string; accessToken: string; accountId: string };
+
+/** What Codex's `auth.json` says for a stored login. It holds no refresh token. */
+export const codexLoginFile = (login: StoredCodexLogin) =>
+  JSON.stringify({
+    OPENAI_API_KEY: null,
+    auth_mode: 'chatgpt',
+    tokens: {
+      id_token: login.idToken,
+      access_token: login.accessToken,
+      account_id: login.accountId,
+      refresh_token: '',
+    },
+    last_refresh: new Date().toISOString(),
+  });
+
+/** Puts a stored Codex login in a private `CODEX_HOME`. */
+export function writeCodexLogin(codexHome: string, login: StoredCodexLogin) {
+  writePrivateFile(join(codexHome, 'auth.json'), codexLoginFile(login));
 }
 
 const fetchCodexLoginOrThrow = (profileDirectory: string): SignInTokens => {
@@ -180,8 +181,8 @@ const fetchCodexLoginOrThrow = (profileDirectory: string): SignInTokens => {
   return { accessToken: access_token, refreshToken: refresh_token, idToken: id_token };
 };
 
-const antigravityLoginFilePath = (home: string) =>
-  join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token-unified');
+const ANTIGRAVITY_LOGIN_FILE = '.gemini/antigravity-cli/antigravity-oauth-token-unified';
+const antigravityLoginFilePath = (home: string) => join(home, ANTIGRAVITY_LOGIN_FILE);
 
 const fetchAntigravityLoginOrThrow = (profileDirectory: string): SignInTokens => {
   const file = antigravityLoginFilePath(profileDirectory);
@@ -192,26 +193,28 @@ const fetchAntigravityLoginOrThrow = (profileDirectory: string): SignInTokens =>
   return { accessToken: access_token, refreshToken: refresh_token };
 };
 
+/** The files a stored Antigravity login is, by path under the home `agy` runs with. */
+export const antigravityLoginFiles = (refreshToken: string) => ({
+  [ANTIGRAVITY_LOGIN_FILE]: JSON.stringify({
+    token: {
+      // why: empty and expired, so the CLI renews from the refresh token before its first request.
+      access_token: '',
+      token_type: 'Bearer',
+      refresh_token: refreshToken,
+      expiry: new Date(0).toISOString(),
+    },
+    auth_method: 'consumer',
+    unified: true,
+  }),
+  // why: the CLI reads the login only when this empty file sits beside it.
+  [`${ANTIGRAVITY_LOGIN_FILE}-session`]: '',
+});
+
 /** Puts a stored Antigravity login in a private home. Run `agy` with `HOME` set to it; the CLI renews the login there. */
 export function writeAntigravityLogin(home: string, refreshToken: string) {
-  const file = antigravityLoginFilePath(home);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  writePrivateFile(
-    file,
-    JSON.stringify({
-      token: {
-        // why: empty and expired, so the CLI renews from the refresh token before its first request.
-        access_token: '',
-        token_type: 'Bearer',
-        refresh_token: refreshToken,
-        expiry: new Date(0).toISOString(),
-      },
-      auth_method: 'consumer',
-      unified: true,
-    }),
-  );
-  // why: the CLI reads the login only when this empty file sits beside it.
-  writePrivateFile(`${file}-session`, '');
+  mkdirSync(dirname(antigravityLoginFilePath(home)), { recursive: true, mode: 0o700 });
+  for (const [name, content] of Object.entries(antigravityLoginFiles(refreshToken)))
+    writePrivateFile(join(home, name), content);
 }
 
 function signInCommand(runtime: SignInRuntime, deviceAuth?: boolean) {

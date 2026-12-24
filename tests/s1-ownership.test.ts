@@ -800,7 +800,10 @@ for (const engine of ['claude', 'app'] as const) {
         });
         f.notify('thread/tokenUsage/updated', {
           turnId: 'turn-1',
-          tokenUsage: { last: { inputTokens: 12, outputTokens: 3 } },
+          tokenUsage: {
+            last: { inputTokens: 12, outputTokens: 3 },
+            total: { inputTokens: 12, outputTokens: 3 },
+          },
         });
         f.text();
         f.terminal();

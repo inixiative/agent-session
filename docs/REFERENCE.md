@@ -9,7 +9,7 @@ Every transport implements the `HarnessSession` contract. Switching how a model 
 | Capability | `claude-cli` | `codex-app-server` | `muse-serve` | `claude-agent-sdk` | `acp` | `api` |
 | --- | --- | --- | --- | --- | --- | --- |
 | Status | implemented | implemented | implemented | implemented | implemented | stub |
-| Verified | live | live | live | live | controlled | none |
+| Verified | live | live | live | live | live | none |
 | Resume | native | native | native | native | native | none |
 | Fork | native | none | native | native | none | none |
 | Rollback | none | none | none | none | none | none |
@@ -32,8 +32,44 @@ Every transport implements the `HarnessSession` contract. Switching how a model 
 - **`codex-app-server` (`CodexAppServerSession`):** Spawns `codex app-server --listen stdio://` over JSON-RPC 2.0 (`thread/start`, `thread/resume`, `turn/start`). Strips `OPENAI_API_KEY` and `CODEX_API_KEY`. Defaults to `approvalPolicy: 'never'` and `sandbox: 'danger-full-access'`; map host permission modes with `codexPermissions(mode)`. Under `on-request` or `untrusted`, threads pin `approvalsReviewer: 'user'` and refuse startup if the runtime reports another reviewer. `interruptNative()` sends `turn/interrupt`; `push()` sends `turn/steer`; `readLimits()` sends `account/rateLimits/read`. `textOnly: true` applies `codexDecisionLaunchArgs()`, `codexPermissions('plan')`, and `CODEX_DECISION_THREAD_CONFIG`, refusing threads that report `instructionSources` or MCP servers while retaining image input (`data:` URLs after the text).
 - **`muse-serve` (`MuseSession`):** Drives `muse serve --trust-workspace` (adding `--disable-sandbox` only under `bypassPermissions`) through Meta's `@muse-code/sdk` `MuseClient`, pinned to `MUSE_SDK_VERSION` (`1.5.5`). Refuses hosts reporting a different CLI version. Strips `MUSE_COMPETING_ENV` so metered keys, auth endpoints, and policy override flags never reach Muse or its child tools. Resumed and forked sessions must report provider `meta`. Per-login isolation uses `env: { XDG_CONFIG_HOME, XDG_DATA_HOME }`. Maps `permissionMode` (default `'default'`) through `musePermissions(mode)` to `:ask-me`, `:read-only`, or `:unrestricted` and verifies read-back before any turn so the host default (`:auto-review`) never answers approvals with an AI reviewer. Interactive `userInput/request` prompts route to `onUserInput(handler)` (unanswered requests cancel with a reason). An approval offering neither approve-once nor reject emits an `error` event and stays open until turn timeout.
 - **`claude-agent-sdk` (`ClaudeAgentSdkSession`):** Wraps a caller-supplied `query()` from `@anthropic-ai/claude-agent-sdk` behind the same stream classification and admission machinery as `ClaudeCodeSession`. Maps CLI argv to SDK options via `sdkOptionsFromArgv`. Supports either `canUseTool` or `toolGate` / `onToolRequest`, not both (combining them throws); combining `canUseTool` with `permissionMode: 'bypassPermissions'` also throws. `readLimits()` is unsupported because the SDK `Query` API exposes no `get_usage` method; streamed `rate_limit` events still arrive. `push()` returns `{ outcome: 'ignored', reason }`.
-- **`acp` (`AcpSession`):** Speaks Agent Client Protocol v1 over stdio JSON-RPC 2.0. During `start()`, negotiates `initialize`, records `AcpServerCapabilities`, runs `session/new` or resumes via `session/resume` (default, falling back to `session/load`; configurable via `resumeMethod`), and applies `model` and `effort` via `session/set_config_option` or `session/set_model`. `baseContext` passes via `_meta.antigravity.systemPrompt.append` when advertised, or prepends to the first turn's text. `interruptNative()` sends `session/cancel`; `push()` steers via concurrent `session/prompt` when `steerMode` is `'prompt'` (always) or `'auto'` (default; agents advertising Antigravity `>= 1.5.0`). Helper builders: `agyAcpLaunch(opts)` (`agy acp --stdio`, strips `AGY_COMPETING_ENV` in subscription mode) and `geminiCliAcpLaunch(opts)` (`gemini --acp`, strips `GEMINI_CLI_COMPETING_ENV` in subscription mode). Verified with controlled fake-ACP subprocess tests.
+- **`acp` (`AcpSession`):** Speaks Agent Client Protocol v1 over stdio JSON-RPC 2.0. During `start()`, negotiates `initialize`, records `AcpServerCapabilities`, runs `session/new` or resumes via `session/resume` (default, falling back to `session/load`; configurable via `resumeMethod`), and applies `model` and `effort` via `session/set_config_option` or `session/set_model`. `baseContext` passes via `_meta.antigravity.systemPrompt.append` when advertised, or prepends to the first turn's text. `interruptNative()` sends `session/cancel`; `push()` steers via concurrent `session/prompt` when `steerMode` is `'prompt'` (always) or `'auto'` (default; agents advertising Antigravity `>= 1.5.0`). Helper builders: `agyAcpLaunch(opts)` (`agy acp --stdio`, strips `AGY_COMPETING_ENV` in subscription mode) and `geminiCliAcpLaunch(opts)` (`gemini --acp`, strips `GEMINI_CLI_COMPETING_ENV` in subscription mode). Live-verified on `agy` 1.6.4 for turns, tool events and approvals; resume, steering and interrupts by fake-ACP subprocess tests. `agy` never asks the gate about a file read or its own web search.
 - **`api` (`ApiSession`):** Typed stub for direct metered API access (`provider`, `model`, `apiKey`, `allowApiBilling: true`). Constructing it throws `TransportUnavailableError`.
+
+## One way to run any agent
+
+`createAgentSession(options)` runs whichever coding agent a subscription login belongs to. The caller says what it wants; how Claude, Codex and Gemini each sign in, launch, take instructions and switch things off is in `src/agent.ts` and nowhere else.
+
+```ts
+const session = createAgentSession({
+  login, // what Kingdom's `releaseSubscription()` answers, as it is
+  home, // a private 0700 directory for this agent alone; remove it afterwards
+  cwd,
+  model,
+  effort,
+  instructions,
+  permissionMode: 'bypassPermissions',
+});
+session.onEvent((event) => check(toolCallOf(event)));
+```
+
+| | Claude | Codex | Gemini |
+| --- | --- | --- | --- |
+| Runs | `claude` | `codex app-server` | `agy acp` |
+| Login | `CLAUDE_CODE_OAUTH_TOKEN` | `.codex/auth.json` | `.gemini/antigravity-cli/…` |
+| `instructions` | system prompt file | before the first message | the CLI's system prompt |
+| Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file |
+| The account's own connectors | off | off | off |
+| `agentAddresses` | `api.anthropic.com` | `chatgpt.com` | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com` |
+
+- **`webSearch`** is off unless asked for. Each switch was checked on the real CLI on 2026-12-24 (Claude Code 2.1.358, Codex 0.179.0, `agy` 1.6.4), one run each: with it off the agent said it had no web search and called none. It switches off the provider's own tool; a shell with a network can still reach the web. A repository's own Codex settings cannot turn it back on.
+- **Connectors.** A lent account lends its model. Apps its owner linked to it stay off, because an agent's access comes from its Signet.
+- **Environment.** Every variable the agents' own programs read (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `CODEX_*`, `OPENAI_*` and Antigravity's) is dropped, inherited or passed in `env`: any of them may sign the agent in as somebody else or send its calls elsewhere. `launch.env` holds only what the agent needs; a caller starting it elsewhere adds its own.
+- **A project's own settings still count.** `agentLaunch` pins Claude's address and turns off the commands inside a skill, and no more than that: a project's Claude hooks run and no tool call shows them, and its settings can name a proxy, another key or an `apiKeyHelper`. Leaving a project's settings out altogether would also leave out its skills. So run an agent only on a project whose settings you would run yourself, and close the network to `agentAddresses`: that is what keeps a login in, since an agent with a shell can read the one it runs on.
+- **Codex goals** are off. A goal has Codex start turns nobody sent.
+- **`agentLaunch(options)`** gives the same files, environment and session config without writing or starting anything, for a caller that puts them on another machine.
+- **`toolCallOf(event)`** says what a `tool_use` did, whichever agent made it: `command`, `read`, `search`, `write`, `web`, `ask`, `mcp`, `internal`, or `unknown`, which is also what a call reads as when it did not say what it does. The native name and input stay on the event. It describes a call; it is never the permission check.
+- **Gemini** runs with a fixed list of tools (read, write, edit, command, ask). `bypassPermissions` answers its requests in the session and never passes the CLI's own skip flag.
+- **Codex** sends edits, web searches, image views, what it types into an open shell (`write_stdin`) and its helper agents' calls, at any depth, as `tool_use`. An item type this package does not know shows as `unrecognized`.
 
 ## Event taxonomy, admissions, and token accounting
 
