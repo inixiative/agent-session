@@ -44,7 +44,7 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@inixiative/json-rules": "^4.15.8",
+    "@inixiative/json-rules": "^4.16.1",
     "@inixiative/secret-scratch": "^0.1.0",
     "@muse-code/sdk": "1.5.5",
     "zod": "4.6.7"
