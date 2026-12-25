@@ -12,6 +12,7 @@ import type { HarnessSession, HostPermissionMode, PipedSubprocess } from './harn
 import { assertPrivateDirectory, writePrivateFile } from './private-file';
 import { inheritedProcessEnv } from './process-env';
 import {
+  antigravityGatewayFiles,
   antigravityLoginFiles,
   CODEX_FILE_CREDENTIAL_CONFIG,
   COMPETING_ENV,
@@ -19,7 +20,7 @@ import {
 } from './sign-in';
 import { createSession, type TransportConfigs } from './transports';
 
-/** A lent subscription login, as Kingdom releases one. */
+/** A lent subscription login. */
 export type AgentLogin =
   | { readonly runtime: 'claude'; readonly accessToken: string }
   | {
@@ -79,7 +80,8 @@ type SessionKind = 'claude-cli' | 'codex-app-server' | 'acp';
 export type AgentLaunch = AgentHome &
   { [Kind in SessionKind]: { kind: Kind; config: TransportConfigs[Kind] } }[SessionKind];
 
-type Common = Pick<ClaudeCodeSessionConfig, 'cwd' | 'model' | 'effort' | 'timeout'> & {
+type Common = Pick<ClaudeCodeSessionConfig, 'cwd' | 'effort' | 'timeout'> & {
+  model: string;
   spawn?: AgentOptions['spawn'];
   baseContext?: string;
   env: Record<string, string | undefined>;
@@ -117,6 +119,36 @@ plugins: []
 mcpServers: []
 ---
 `;
+};
+
+const codexGateway = (url: string) => ({
+  name: 'Gateway',
+  base_url: url,
+  wire_api: 'responses',
+  env_key: 'AGENT_GATEWAY_TOKEN',
+});
+const tomlLines = (values: Readonly<Record<string, string>>) =>
+  Object.entries(values)
+    .map(([key, value]) => `${key} = ${JSON.stringify(value)}\n`)
+    .join('');
+
+const antigravityGatewayEnv = (
+  { authentication, gateway }: AgentGateway,
+  model: string,
+): Record<string, string> =>
+  authentication === 'subscription'
+    ? { CLOUD_CODE_URL: gateway.url, USER_INFO_OVERRIDE_URL: `${gateway.url}/userinfo` }
+    : {
+        AGY_LLM_GATEWAY_URL: gateway.url,
+        AGY_LLM_GATEWAY_API_KEY: gateway.token,
+        // why: without its models named it asks the proxy for a list.
+        AGY_LLM_GATEWAY_MODELS: model,
+      };
+
+const antigravityAccessFiles = (access: AccessOf<'gemini'>): Readonly<Record<string, string>> => {
+  if (!('gateway' in access)) return antigravityLoginFiles(access.refreshToken);
+  if (access.authentication === 'api-key') return {};
+  return antigravityGatewayFiles(access.gateway.token);
 };
 
 // why: a lent account lends its model. The apps and connectors its owner linked to it stay out of
@@ -175,12 +207,12 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
       files: {
         ...('gateway' in access ? {} : { '.codex/auth.json': codexLoginFile(access) }),
         '.codex/config.toml': `${CODEX_FILE_CREDENTIAL_CONFIG}web_search = "${codexWebSearch(webSearch)}"
-[features]
+${'gateway' in access ? 'model_provider = "gateway"\n' : ''}[features]
 apps = false
 goals = false
 plugins = false
 remote_plugin = false
-`,
+${'gateway' in access ? `[model_providers.gateway]\n${tomlLines(codexGateway(access.gateway.url))}` : ''}`,
       },
       env: {
         CODEX_HOME: join(home, '.codex'),
@@ -198,12 +230,7 @@ remote_plugin = false
             ...('gateway' in access
               ? {
                   model_provider: 'gateway',
-                  'model_providers.gateway': {
-                    name: 'Gateway',
-                    base_url: access.gateway.url,
-                    wire_api: 'responses',
-                    env_key: 'AGENT_GATEWAY_TOKEN',
-                  },
+                  'model_providers.gateway': codexGateway(access.gateway.url),
                 }
               : {}),
             web_search: codexWebSearch(webSearch),
@@ -222,32 +249,24 @@ remote_plugin = false
     addresses: ['daily-cloudcode-pa.googleapis.com:443', 'oauth2.googleapis.com:443'],
     home: (access, { model }, webSearch) => ({
       files: {
-        ...('gateway' in access ? {} : antigravityLoginFiles(access.refreshToken)),
+        ...antigravityAccessFiles(access),
         [`.gemini/config/agents/${GEMINI_AGENT}.md`]: geminiAgentFile(webSearch),
       },
-      env: {
-        ...('gateway' in access
-          ? {
-              AGY_LLM_GATEWAY_URL: access.gateway.url,
-              AGY_LLM_GATEWAY_API_KEY: access.gateway.token,
-              // why: without its models named it asks the proxy for a list.
-              AGY_LLM_GATEWAY_MODELS: model,
-            }
-          : {}),
-      },
+      env: 'gateway' in access ? antigravityGatewayEnv(access, model) : {},
     }),
-    session: (access, common, permissionMode) => ({
-      kind: 'acp',
-      // why: `agyAcpLaunch` turns bypass into a flag that skips the CLI's own checks; the session
-      // answering each request is enough.
-      config: {
-        ...agyAcpLaunch({ ...common, agent: GEMINI_AGENT, disableTelemetry: true }),
-        ...('gateway' in access
-          ? { stripEnv: AGY_COMPETING_ENV.filter((key) => !key.startsWith('AGY_LLM_GATEWAY_')) }
-          : {}),
-        permissionMode,
-      },
-    }),
+    session: (access, common, permissionMode) => {
+      const gatewayEnv = 'gateway' in access ? antigravityGatewayEnv(access, common.model) : {};
+      return {
+        kind: 'acp',
+        // why: `agyAcpLaunch` turns bypass into a flag that skips the CLI's own checks; the session
+        // answering each request is enough.
+        config: {
+          ...agyAcpLaunch({ ...common, agent: GEMINI_AGENT, disableTelemetry: true }),
+          stripEnv: AGY_COMPETING_ENV.filter((key) => !(key in gatewayEnv)),
+          permissionMode,
+        },
+      };
+    },
   },
 };
 

@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   type AgentAccess,
+  type AgentGateway,
+  type AgentHome,
   type AgentLogin,
   type AgentOptions,
+  type AgentRuntime,
   agentAddresses,
   agentBinary,
   agentLaunch,
@@ -136,13 +139,19 @@ test('Gemini is never started with the flag that skips its own checks', () => {
 });
 
 const url = 'https://kingdom.example/gateway/run';
-const gateways = everyAgent.flatMap(({ runtime }) =>
-  (['api-key', 'subscription'] as const).map((authentication) => ({
+const onGateway =
+  (authentication: AgentGateway['authentication']) =>
+  ({ runtime }: { runtime: AgentRuntime }): AgentGateway => ({
     runtime,
     authentication,
     gateway: { url, token: 'run' },
-  })),
-);
+  });
+const antigravityGateway = onGateway('subscription')(logins.gemini);
+const gateways = [
+  ...everyAgent.map(onGateway('api-key')),
+  ...[logins.claude, logins.codex].map(onGateway('subscription')),
+  antigravityGateway,
+];
 
 test.each(
   gateways,
@@ -163,9 +172,52 @@ test.each(
   expect(argv[0]).toBe(agentBinary(access.runtime));
   expect(agentAddresses(access)).toEqual(['kingdom.example:443']);
   expect(said(access) + JSON.stringify(env)).toContain(url);
-  expect(Object.values(env)).toContain('run');
   expect(Object.values(env)).not.toContain('mine');
-  expect(Object.keys(agentLaunch(options(access)).files).join()).not.toMatch(/auth|token|oauth/);
+  session.kill();
+});
+
+const loginFiles = (files: AgentHome['files']) =>
+  Object.keys(files).filter((path) => /auth|token/.test(path));
+
+test.each(
+  gateways.filter((access) => access !== antigravityGateway),
+)('$runtime: on a proxy ($authentication) the only token it is given is the proxy’s', (access) => {
+  const { files, env } = agentLaunch(options(access));
+  expect(Object.values(env)).toContain('run');
+  expect(loginFiles(files)).toEqual([]);
+});
+
+test('Gemini on a subscription is given the proxy’s token as a login file, which it reads as a login only when it has all of these', () => {
+  const { files } = agentLaunch(options(antigravityGateway));
+  const [login, beside] = loginFiles(files);
+  expect(JSON.parse(files[login])).toEqual({
+    token: {
+      access_token: 'run',
+      refresh_token: 'held-by-the-proxy',
+      token_type: 'Bearer',
+      expiry: '9999-12-31T23:59:59Z',
+    },
+    auth_method: 'consumer',
+    unified: true,
+  });
+  expect([beside, files[beside]]).toEqual([`${login}-session`, '']);
+});
+
+test('Gemini on a subscription sends every call to the proxy, whatever address it inherits', () => {
+  let env: Record<string, string | undefined> = {};
+  const inherited = { CLOUD_CODE_URL: 'https://mine', AGY_LLM_GATEWAY_URL: 'https://mine' };
+  const session = createAgentSession(
+    options(antigravityGateway, {
+      env: inherited,
+      spawn: (_, launch) => {
+        env = launch.env;
+        return fakeProcess().proc;
+      },
+    }),
+  );
+  session.start().catch(() => {});
+  expect(env).toMatchObject({ CLOUD_CODE_URL: url, USER_INFO_OVERRIDE_URL: `${url}/userinfo` });
+  expect(env).not.toHaveProperty('AGY_LLM_GATEWAY_URL');
   session.kill();
 });
 
@@ -182,7 +234,7 @@ test('Claude calls a proxy the way it calls on what the proxy holds', () => {
   expect(envOn('api-key')).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
 });
 
-test('the relay adds a fresh token to each call, and drops the one the agent sent', async () => {
+test('the relay adds the token to each call, and drops the one the agent sent', async () => {
   const heard: unknown[] = [];
   const proxy = Bun.serve({
     port: 0,
@@ -194,10 +246,9 @@ test('the relay adds a fresh token to each call, and drops the one the agent sen
     },
   });
   const socket = join(home, 'relay.sock');
-  let issued = 0;
   const relay = serveGatewayRelay({
     url: `http://127.0.0.1:${proxy.port}/gateway/run`,
-    token: () => `token-${++issued}`,
+    token: 'run',
     socket,
   });
   for (const body of ['one', 'two']) {
@@ -210,8 +261,8 @@ test('the relay adds a fresh token to each call, and drops the one the agent sen
     expect(await answer.text()).toBe('data: {}\n\n');
   }
   expect(heard).toEqual([
-    ['/gateway/run/v1/messages?beta=true', 'Bearer token-1', undefined, 'one'],
-    ['/gateway/run/v1/messages?beta=true', 'Bearer token-2', undefined, 'two'],
+    ['/gateway/run/v1/messages?beta=true', 'Bearer run', undefined, 'one'],
+    ['/gateway/run/v1/messages?beta=true', 'Bearer run', undefined, 'two'],
   ]);
   await proxy.stop(true);
   const lost = await fetch('http://box/v1/messages', { unix: socket } as RequestInit);
@@ -237,9 +288,23 @@ test('the relay waits out a model that goes quiet in the middle of an answer', a
   });
   const socket = join(home, 'quiet.sock');
   const url = `http://127.0.0.1:${proxy.port}`;
-  const relay = serveGatewayRelay({ url, token: () => 'token', socket });
+  const relay = serveGatewayRelay({ url, token: 'token', socket });
   const answer = await fetch('http://box/v1/messages', { unix: socket } as RequestInit);
   expect(await answer.text()).toBe('first last');
   relay.stop(true);
   proxy.stop(true);
 }, 20_000);
+
+test('Codex finds its proxy in its home too, where a text-only session reads it', () => {
+  const gateway = { url: 'https://kingdom.example/run/v1', token: 'run-token' };
+  const { files, env } = agentLaunch(
+    options({ runtime: 'codex', authentication: 'subscription', gateway }),
+  );
+  expect(Bun.TOML.parse(files['.codex/config.toml'] ?? '')).toMatchObject({
+    model_provider: 'gateway',
+    model_providers: { gateway: { base_url: gateway.url, env_key: 'AGENT_GATEWAY_TOKEN' } },
+    features: { apps: false },
+  });
+  expect(JSON.stringify(files)).not.toContain(gateway.token);
+  expect(env.AGENT_GATEWAY_TOKEN).toBe(gateway.token);
+});

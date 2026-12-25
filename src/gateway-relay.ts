@@ -3,8 +3,7 @@ const TOKEN_HEADERS = ['authorization', 'x-api-key', 'x-goog-api-key'];
 
 /**
  * Stands between an agent and a proxy, outside the agent's box: the agent calls the socket, and its
- * calls go on with the token added. So the agent holds no token to read or send away, and a token
- * that is renewed while it works needs no restart.
+ * calls go on with the token added. So the agent holds no token to read or send away.
  */
 export function serveGatewayRelay({
   url,
@@ -13,8 +12,7 @@ export function serveGatewayRelay({
 }: {
   /** The proxy's own address. A call's path is added to it. */
   url: string;
-  /** Asked before each call. */
-  token: () => string | Promise<string>;
+  token: string;
   /** The path of the socket to listen on. */
   socket: string;
 }) {
@@ -28,7 +26,7 @@ export function serveGatewayRelay({
       const { pathname, search } = new URL(request.url);
       const headers = new Headers(request.headers);
       for (const name of [...TOKEN_HEADERS, 'host']) headers.delete(name);
-      headers.set('authorization', `Bearer ${await token()}`);
+      headers.set('authorization', `Bearer ${token}`);
       return fetch(`${url}${pathname}${search}`, {
         method: request.method,
         headers,

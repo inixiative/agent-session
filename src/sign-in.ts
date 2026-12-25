@@ -193,22 +193,37 @@ const fetchAntigravityLoginOrThrow = (profileDirectory: string): SignInTokens =>
   return { accessToken: access_token, refreshToken: refresh_token };
 };
 
-/** The files a stored Antigravity login is, by path under the home `agy` runs with. */
-export const antigravityLoginFiles = (refreshToken: string) => ({
+const antigravityTokenFiles = (token: {
+  access_token: string;
+  refresh_token: string;
+  expiry: string;
+}) => ({
   [ANTIGRAVITY_LOGIN_FILE]: JSON.stringify({
-    token: {
-      // why: empty and expired, so the CLI renews from the refresh token before its first request.
-      access_token: '',
-      token_type: 'Bearer',
-      refresh_token: refreshToken,
-      expiry: new Date(0).toISOString(),
-    },
+    token: { ...token, token_type: 'Bearer' },
     auth_method: 'consumer',
     unified: true,
   }),
   // why: the CLI reads the login only when this empty file sits beside it.
   [`${ANTIGRAVITY_LOGIN_FILE}-session`]: '',
 });
+
+/** The files a stored Antigravity login is, by path under the home `agy` runs with. */
+export const antigravityLoginFiles = (refreshToken: string) =>
+  antigravityTokenFiles({
+    // why: empty and expired, so the CLI renews from the refresh token before its first request.
+    access_token: '',
+    refresh_token: refreshToken,
+    expiry: new Date(0).toISOString(),
+  });
+
+/** The same files for a proxy's own token, which the CLI never renews. */
+export const antigravityGatewayFiles = (token: string) =>
+  antigravityTokenFiles({
+    access_token: token,
+    // why: the CLI takes an empty one for no login at all.
+    refresh_token: 'held-by-the-proxy',
+    expiry: '9999-12-31T23:59:59Z',
+  });
 
 /** Puts a stored Antigravity login in a private home. Run `agy` with `HOME` set to it; the CLI renews the login there. */
 export function writeAntigravityLogin(home: string, refreshToken: string) {
