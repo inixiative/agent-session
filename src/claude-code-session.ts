@@ -133,7 +133,7 @@ export interface ClaudeCodeSessionConfig {
   /**
    * Environment merged over process.env (e.g. CLAUDE_CONFIG_DIR for a profile).
    * ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are always removed: this
-   * transport runs on the CLI's subscription login, or on `gatewayToken`.
+   * transport runs on the CLI's subscription login (or a proxy's stand-in for one), or on `gatewayToken`.
    */
   env?: Record<string, string | undefined>;
   /** Signs in to the proxy `settings` names in ANTHROPIC_BASE_URL, in place of a login. */

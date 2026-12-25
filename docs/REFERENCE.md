@@ -42,7 +42,7 @@ Every transport implements the `HarnessSession` contract. Switching how a model 
 ```ts
 const session = createAgentSession({
   // A proxy that holds the account, or a login: what Kingdom's `releaseSubscription()` answers.
-  access: { runtime: 'claude', gateway: { url, token } },
+  access: { runtime: 'claude', authentication: 'subscription', gateway: { url, token } },
   home, // a private 0700 directory for this agent alone; remove it afterwards
   cwd,
   model,
@@ -56,14 +56,14 @@ session.onEvent((event) => check(toolCallOf(event)));
 | | Claude | Codex | Gemini |
 | --- | --- | --- | --- |
 | Runs | `claude` | `codex app-server` | `agy acp` |
-| On a proxy | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` | a model provider, `AGENT_GATEWAY_TOKEN` | `AGY_LLM_GATEWAY_*` |
+| On a proxy | `ANTHROPIC_BASE_URL`, with `CLAUDE_CODE_OAUTH_TOKEN` on a subscription or `ANTHROPIC_AUTH_TOKEN` on an API key | a model provider, `AGENT_GATEWAY_TOKEN` | `AGY_LLM_GATEWAY_*` |
 | On a login | `CLAUDE_CODE_OAUTH_TOKEN` | `.codex/auth.json` | `.gemini/antigravity-cli/…` |
 | `instructions` | system prompt file | before the first message | the CLI's system prompt |
 | Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file |
 | The account's own connectors | off | off | off |
 | `agentAddresses` on a login | `api.anthropic.com` | `chatgpt.com` | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com` |
 
-- **A proxy** is preferred (R-2026-12-24-10): the agent never has the account. `url` is where the provider's own API would start, so Codex's ends in `/v1`. On 2026-12-24 each real CLI ran a command and answered through a stand-in for Kingdom's proxy that admits only what Kingdom's own check does. Antigravity also asks for a title at its lowest effort; Kingdom refuses that one, and the turn goes on.
+- **A proxy** is preferred (R-2026-12-24-10): the agent never has the account. `authentication` says what the proxy puts on each call. On a subscription, Claude calls as it does when signed in to one, so the proxy only has to change the login. `url` is where the provider's own API would start, so Codex's ends in `/v1`. On 2026-12-24 each real CLI ran a command and answered through a stand-in for Kingdom's proxy that admits only what Kingdom's own check does. Antigravity also asks for a title at its lowest effort; Kingdom refuses that one, and the turn goes on.
 - **A repository's own Claude settings** can name a proxy, or a Bedrock or Vertex address, and Claude Code 2.1.358 then sent that address its calls with the gateway's token. `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` stops it; each case was run on 2026-12-24.
 - **`serveGatewayRelay({ url, token, socket })`** puts the token on outside the agent's box. The agent calls the socket and holds no token to read or send away, and one renewed while it works needs no restart. Kingdom's last ten minutes.
 - **`webSearch`** is off unless asked for. Each switch was checked on the real CLI on 2026-12-24 (Claude Code 2.1.358, Codex 0.179.0, `agy` 1.6.4), one run each: with it off the agent said it had no web search and called none. It switches off the provider's own tool; a shell with a network can still reach the web. A repository's own Codex settings cannot turn it back on.

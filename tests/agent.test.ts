@@ -136,11 +136,17 @@ test('Gemini is never started with the flag that skips its own checks', () => {
 });
 
 const url = 'https://kingdom.example/gateway/run';
-const gateways = everyAgent.map(({ runtime }) => ({ runtime, gateway: { url, token: 'run' } }));
+const gateways = everyAgent.flatMap(({ runtime }) =>
+  (['api-key', 'subscription'] as const).map((authentication) => ({
+    runtime,
+    authentication,
+    gateway: { url, token: 'run' },
+  })),
+);
 
 test.each(
   gateways,
-)('$runtime: on a proxy it holds no login and reaches nothing else', async (access) => {
+)('$runtime: on a proxy ($authentication) it holds no login and reaches nothing else', async (access) => {
   let argv: readonly string[] = [];
   let env: Record<string, string | undefined> = {};
   const session = createAgentSession(
@@ -161,6 +167,19 @@ test.each(
   expect(Object.values(env)).not.toContain('mine');
   expect(Object.keys(agentLaunch(options(access)).files).join()).not.toMatch(/auth|token|oauth/);
   session.kill();
+});
+
+test('Claude calls a proxy the way it calls on what the proxy holds', () => {
+  const envOn = (authentication: 'subscription' | 'api-key') =>
+    agentLaunch(options({ runtime: 'claude', authentication, gateway: { url, token: 'run' } })).env;
+  expect(envOn('subscription')).toMatchObject({
+    ANTHROPIC_BASE_URL: url,
+    CLAUDE_CODE_OAUTH_TOKEN: 'run',
+  });
+  expect(envOn('subscription')).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
+  expect(envOn('subscription')).not.toHaveProperty('CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS');
+  expect(envOn('api-key')).toMatchObject({ ANTHROPIC_BASE_URL: url, ANTHROPIC_AUTH_TOKEN: 'run' });
+  expect(envOn('api-key')).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
 });
 
 test('the relay adds a fresh token to each call, and drops the one the agent sent', async () => {
