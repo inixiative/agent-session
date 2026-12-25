@@ -289,3 +289,17 @@ test('the relay waits out a model that goes quiet in the middle of an answer', a
   relay.stop(true);
   proxy.stop(true);
 }, 20_000);
+
+test('Codex finds its proxy in its home too, where a text-only session reads it', () => {
+  const gateway = { url: 'https://kingdom.example/run/v1', token: 'run-token' };
+  const { files, env } = agentLaunch(
+    options({ runtime: 'codex', authentication: 'subscription', gateway }),
+  );
+  expect(Bun.TOML.parse(files['.codex/config.toml'] ?? '')).toMatchObject({
+    model_provider: 'gateway',
+    model_providers: { gateway: { base_url: gateway.url, env_key: 'AGENT_GATEWAY_TOKEN' } },
+    features: { apps: false },
+  });
+  expect(JSON.stringify(files)).not.toContain(gateway.token);
+  expect(env.AGENT_GATEWAY_TOKEN).toBe(gateway.token);
+});

@@ -120,6 +120,17 @@ mcpServers: []
 `;
 };
 
+const codexGateway = (url: string) => ({
+  name: 'Gateway',
+  base_url: url,
+  wire_api: 'responses',
+  env_key: 'AGENT_GATEWAY_TOKEN',
+});
+const tomlLines = (values: Readonly<Record<string, string>>) =>
+  Object.entries(values)
+    .map(([key, value]) => `${key} = ${JSON.stringify(value)}\n`)
+    .join('');
+
 const antigravityGatewayEnv = (
   { authentication, gateway }: AgentGateway,
   model: string,
@@ -189,12 +200,12 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
       files: {
         ...('gateway' in access ? {} : { '.codex/auth.json': codexLoginFile(access) }),
         '.codex/config.toml': `${CODEX_FILE_CREDENTIAL_CONFIG}web_search = "${codexWebSearch(webSearch)}"
-[features]
+${'gateway' in access ? 'model_provider = "gateway"\n' : ''}[features]
 apps = false
 goals = false
 plugins = false
 remote_plugin = false
-`,
+${'gateway' in access ? `[model_providers.gateway]\n${tomlLines(codexGateway(access.gateway.url))}` : ''}`,
       },
       env: {
         CODEX_HOME: join(home, '.codex'),
@@ -212,12 +223,7 @@ remote_plugin = false
             ...('gateway' in access
               ? {
                   model_provider: 'gateway',
-                  'model_providers.gateway': {
-                    name: 'Gateway',
-                    base_url: access.gateway.url,
-                    wire_api: 'responses',
-                    env_key: 'AGENT_GATEWAY_TOKEN',
-                  },
+                  'model_providers.gateway': codexGateway(access.gateway.url),
                 }
               : {}),
             web_search: codexWebSearch(webSearch),
