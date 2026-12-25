@@ -163,9 +163,55 @@ test.each(
   expect(argv[0]).toBe(agentBinary(access.runtime));
   expect(agentAddresses(access)).toEqual(['kingdom.example:443']);
   expect(said(access) + JSON.stringify(env)).toContain(url);
-  expect(Object.values(env)).toContain('run');
   expect(Object.values(env)).not.toContain('mine');
-  expect(Object.keys(agentLaunch(options(access)).files).join()).not.toMatch(/auth|token|oauth/);
+  session.kill();
+});
+
+test.each(
+  gateways,
+)('$runtime: on a proxy ($authentication) the only token it is given is the proxy’s', (access) => {
+  const { files, env } = agentLaunch(options(access));
+  const loginFiles = Object.keys(files).filter((path) => /auth|token/.test(path));
+  if (access.runtime !== 'gemini' || access.authentication === 'api-key') {
+    expect(Object.values(env)).toContain('run');
+    expect(loginFiles).toEqual([]);
+    return;
+  }
+  // `agy` on a subscription takes its token from a file, and calls it a login only when it has all of these.
+  const [login, beside] = loginFiles;
+  expect(JSON.parse(files[login])).toEqual({
+    token: {
+      access_token: 'run',
+      refresh_token: 'held-by-the-proxy',
+      token_type: 'Bearer',
+      expiry: '9999-12-31T23:59:59Z',
+    },
+    auth_method: 'consumer',
+    unified: true,
+  });
+  expect([beside, files[beside]]).toEqual([`${login}-session`, '']);
+});
+
+test('Gemini on a subscription sends every call to the proxy, whatever address it inherits', () => {
+  const access = {
+    runtime: 'gemini',
+    authentication: 'subscription',
+    gateway: { url, token: 'run' },
+  } as const;
+  let env: Record<string, string | undefined> = {};
+  const inherited = { CLOUD_CODE_URL: 'https://mine', AGY_LLM_GATEWAY_URL: 'https://mine' };
+  const session = createAgentSession(
+    options(access, {
+      env: inherited,
+      spawn: (_, launch) => {
+        env = launch.env;
+        return fakeProcess().proc;
+      },
+    }),
+  );
+  session.start().catch(() => {});
+  expect(env).toMatchObject({ CLOUD_CODE_URL: url, USER_INFO_OVERRIDE_URL: `${url}/userinfo` });
+  expect(env).not.toHaveProperty('AGY_LLM_GATEWAY_URL');
   session.kill();
 });
 

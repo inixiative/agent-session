@@ -56,7 +56,7 @@ session.onEvent((event) => check(toolCallOf(event)));
 | | Claude | Codex | Gemini |
 | --- | --- | --- | --- |
 | Runs | `claude` | `codex app-server` | `agy acp` |
-| On a proxy | `ANTHROPIC_BASE_URL`, with `CLAUDE_CODE_OAUTH_TOKEN` on a subscription or `ANTHROPIC_AUTH_TOKEN` on an API key | a model provider, `AGENT_GATEWAY_TOKEN` | `AGY_LLM_GATEWAY_*` |
+| On a proxy | `ANTHROPIC_BASE_URL`, with `CLAUDE_CODE_OAUTH_TOKEN` on a subscription or `ANTHROPIC_AUTH_TOKEN` on an API key | a model provider, `AGENT_GATEWAY_TOKEN` | on a subscription `CLOUD_CODE_URL` and `USER_INFO_OVERRIDE_URL`, with the proxy's token in its login file; `AGY_LLM_GATEWAY_*` on an API key |
 | On a login | `CLAUDE_CODE_OAUTH_TOKEN` | `.codex/auth.json` | `.gemini/antigravity-cli/…` |
 | `instructions` | system prompt file | before the first message | the CLI's system prompt |
 | Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file |

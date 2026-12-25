@@ -12,6 +12,7 @@ import type { HarnessSession, HostPermissionMode, PipedSubprocess } from './harn
 import { assertPrivateDirectory, writePrivateFile } from './private-file';
 import { inheritedProcessEnv } from './process-env';
 import {
+  antigravityGatewayFiles,
   antigravityLoginFiles,
   CODEX_FILE_CREDENTIAL_CONFIG,
   COMPETING_ENV,
@@ -119,6 +120,19 @@ mcpServers: []
 `;
 };
 
+const antigravityGatewayEnv = (
+  { authentication, gateway }: AgentGateway,
+  model: string,
+): Record<string, string> =>
+  authentication === 'subscription'
+    ? { CLOUD_CODE_URL: gateway.url, USER_INFO_OVERRIDE_URL: `${gateway.url}/userinfo` }
+    : {
+        AGY_LLM_GATEWAY_URL: gateway.url,
+        AGY_LLM_GATEWAY_API_KEY: gateway.token,
+        // why: without its models named it asks the proxy for a list.
+        AGY_LLM_GATEWAY_MODELS: model,
+      };
+
 // why: a lent account lends its model. The apps and connectors its owner linked to it stay out of
 // reach here, so what an agent may touch is only ever what its Signet grants.
 const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } = {
@@ -222,19 +236,14 @@ remote_plugin = false
     addresses: ['daily-cloudcode-pa.googleapis.com:443', 'oauth2.googleapis.com:443'],
     home: (access, { model }, webSearch) => ({
       files: {
-        ...('gateway' in access ? {} : antigravityLoginFiles(access.refreshToken)),
+        ...(!('gateway' in access)
+          ? antigravityLoginFiles(access.refreshToken)
+          : access.authentication === 'subscription'
+            ? antigravityGatewayFiles(access.gateway.token)
+            : {}),
         [`.gemini/config/agents/${GEMINI_AGENT}.md`]: geminiAgentFile(webSearch),
       },
-      env: {
-        ...('gateway' in access
-          ? {
-              AGY_LLM_GATEWAY_URL: access.gateway.url,
-              AGY_LLM_GATEWAY_API_KEY: access.gateway.token,
-              // why: without its models named it asks the proxy for a list.
-              AGY_LLM_GATEWAY_MODELS: model,
-            }
-          : {}),
-      },
+      env: 'gateway' in access ? antigravityGatewayEnv(access, model) : {},
     }),
     session: (access, common, permissionMode) => ({
       kind: 'acp',
@@ -243,7 +252,11 @@ remote_plugin = false
       config: {
         ...agyAcpLaunch({ ...common, agent: GEMINI_AGENT, disableTelemetry: true }),
         ...('gateway' in access
-          ? { stripEnv: AGY_COMPETING_ENV.filter((key) => !key.startsWith('AGY_LLM_GATEWAY_')) }
+          ? {
+              stripEnv: AGY_COMPETING_ENV.filter(
+                (key) => !(key in antigravityGatewayEnv(access, common.model ?? '')),
+              ),
+            }
           : {}),
         permissionMode,
       },
