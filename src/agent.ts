@@ -37,6 +37,8 @@ export type AgentRuntime = AgentLogin['runtime'];
  */
 export interface AgentGateway<Runtime extends AgentRuntime = AgentRuntime> {
   readonly runtime: Runtime;
+  /** What the proxy puts on each call. On a subscription the agent calls as it does when signed in to one. */
+  readonly authentication: 'subscription' | 'api-key';
   readonly gateway: { readonly url: string; readonly token: string };
 }
 /** What an agent runs on. */
@@ -130,12 +132,16 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
         ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
         ...('gateway' in access
           ? {
-              ANTHROPIC_AUTH_TOKEN: access.gateway.token,
               ANTHROPIC_BASE_URL: access.gateway.url,
               // why: a repository's settings can name a proxy, Bedrock or Vertex address, which would be sent the token.
               CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
-              // why: a proxy drops the headers these need, and their fields are refused without them.
-              CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+              ...(access.authentication === 'subscription'
+                ? { CLAUDE_CODE_OAUTH_TOKEN: access.gateway.token }
+                : {
+                    ANTHROPIC_AUTH_TOKEN: access.gateway.token,
+                    // why: a proxy drops the headers these need, and their fields are refused without them.
+                    CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+                  }),
             }
           : { CLAUDE_CODE_OAUTH_TOKEN: access.accessToken }),
       },
@@ -153,7 +159,9 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
           // why: a skill's commands run with no tool call to show for them.
           disableSkillShellExecution: true,
         },
-        ...('gateway' in access ? { gatewayToken: access.gateway.token } : {}),
+        ...('gateway' in access && access.authentication === 'api-key'
+          ? { gatewayToken: access.gateway.token }
+          : {}),
         permissionMode,
         maxTurns: null,
         toolGate: permissionMode !== 'bypassPermissions',
