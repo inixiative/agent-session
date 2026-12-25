@@ -234,7 +234,7 @@ test('Claude calls a proxy the way it calls on what the proxy holds', () => {
   expect(envOn('api-key')).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
 });
 
-test('the relay adds a fresh token to each call, and drops the one the agent sent', async () => {
+test('the relay adds the token to each call, and drops the one the agent sent', async () => {
   const heard: unknown[] = [];
   const proxy = Bun.serve({
     port: 0,
@@ -246,10 +246,9 @@ test('the relay adds a fresh token to each call, and drops the one the agent sen
     },
   });
   const socket = join(home, 'relay.sock');
-  let issued = 0;
   const relay = serveGatewayRelay({
     url: `http://127.0.0.1:${proxy.port}/gateway/run`,
-    token: () => `token-${++issued}`,
+    token: 'run',
     socket,
   });
   for (const body of ['one', 'two']) {
@@ -262,8 +261,8 @@ test('the relay adds a fresh token to each call, and drops the one the agent sen
     expect(await answer.text()).toBe('data: {}\n\n');
   }
   expect(heard).toEqual([
-    ['/gateway/run/v1/messages?beta=true', 'Bearer token-1', undefined, 'one'],
-    ['/gateway/run/v1/messages?beta=true', 'Bearer token-2', undefined, 'two'],
+    ['/gateway/run/v1/messages?beta=true', 'Bearer run', undefined, 'one'],
+    ['/gateway/run/v1/messages?beta=true', 'Bearer run', undefined, 'two'],
   ]);
   await proxy.stop(true);
   const lost = await fetch('http://box/v1/messages', { unix: socket } as RequestInit);
@@ -289,7 +288,7 @@ test('the relay waits out a model that goes quiet in the middle of an answer', a
   });
   const socket = join(home, 'quiet.sock');
   const url = `http://127.0.0.1:${proxy.port}`;
-  const relay = serveGatewayRelay({ url, token: () => 'token', socket });
+  const relay = serveGatewayRelay({ url, token: 'token', socket });
   const answer = await fetch('http://box/v1/messages', { unix: socket } as RequestInit);
   expect(await answer.text()).toBe('first last');
   relay.stop(true);
