@@ -20,7 +20,7 @@ import {
 } from './sign-in';
 import { createSession, type TransportConfigs } from './transports';
 
-/** A lent subscription login, as Kingdom releases one. */
+/** A lent subscription login. */
 export type AgentLogin =
   | { readonly runtime: 'claude'; readonly accessToken: string }
   | {
@@ -80,7 +80,8 @@ type SessionKind = 'claude-cli' | 'codex-app-server' | 'acp';
 export type AgentLaunch = AgentHome &
   { [Kind in SessionKind]: { kind: Kind; config: TransportConfigs[Kind] } }[SessionKind];
 
-type Common = Pick<ClaudeCodeSessionConfig, 'cwd' | 'model' | 'effort' | 'timeout'> & {
+type Common = Pick<ClaudeCodeSessionConfig, 'cwd' | 'effort' | 'timeout'> & {
+  model: string;
   spawn?: AgentOptions['spawn'];
   baseContext?: string;
   env: Record<string, string | undefined>;
@@ -143,6 +144,12 @@ const antigravityGatewayEnv = (
         // why: without its models named it asks the proxy for a list.
         AGY_LLM_GATEWAY_MODELS: model,
       };
+
+const antigravityAccessFiles = (access: AccessOf<'gemini'>): Readonly<Record<string, string>> => {
+  if (!('gateway' in access)) return antigravityLoginFiles(access.refreshToken);
+  if (access.authentication === 'api-key') return {};
+  return antigravityGatewayFiles(access.gateway.token);
+};
 
 // why: a lent account lends its model. The apps and connectors its owner linked to it stay out of
 // reach here, so what an agent may touch is only ever what its Signet grants.
@@ -242,31 +249,24 @@ ${'gateway' in access ? `[model_providers.gateway]\n${tomlLines(codexGateway(acc
     addresses: ['daily-cloudcode-pa.googleapis.com:443', 'oauth2.googleapis.com:443'],
     home: (access, { model }, webSearch) => ({
       files: {
-        ...(!('gateway' in access)
-          ? antigravityLoginFiles(access.refreshToken)
-          : access.authentication === 'subscription'
-            ? antigravityGatewayFiles(access.gateway.token)
-            : {}),
+        ...antigravityAccessFiles(access),
         [`.gemini/config/agents/${GEMINI_AGENT}.md`]: geminiAgentFile(webSearch),
       },
       env: 'gateway' in access ? antigravityGatewayEnv(access, model) : {},
     }),
-    session: (access, common, permissionMode) => ({
-      kind: 'acp',
-      // why: `agyAcpLaunch` turns bypass into a flag that skips the CLI's own checks; the session
-      // answering each request is enough.
-      config: {
-        ...agyAcpLaunch({ ...common, agent: GEMINI_AGENT, disableTelemetry: true }),
-        ...('gateway' in access
-          ? {
-              stripEnv: AGY_COMPETING_ENV.filter(
-                (key) => !(key in antigravityGatewayEnv(access, common.model ?? '')),
-              ),
-            }
-          : {}),
-        permissionMode,
-      },
-    }),
+    session: (access, common, permissionMode) => {
+      const gatewayEnv = 'gateway' in access ? antigravityGatewayEnv(access, common.model) : {};
+      return {
+        kind: 'acp',
+        // why: `agyAcpLaunch` turns bypass into a flag that skips the CLI's own checks; the session
+        // answering each request is enough.
+        config: {
+          ...agyAcpLaunch({ ...common, agent: GEMINI_AGENT, disableTelemetry: true }),
+          stripEnv: AGY_COMPETING_ENV.filter((key) => !(key in gatewayEnv)),
+          permissionMode,
+        },
+      };
+    },
   },
 };
 

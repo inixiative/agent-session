@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   type AgentAccess,
+  type AgentGateway,
+  type AgentHome,
   type AgentLogin,
   type AgentOptions,
+  type AgentRuntime,
   agentAddresses,
   agentBinary,
   agentLaunch,
@@ -136,13 +139,19 @@ test('Gemini is never started with the flag that skips its own checks', () => {
 });
 
 const url = 'https://kingdom.example/gateway/run';
-const gateways = everyAgent.flatMap(({ runtime }) =>
-  (['api-key', 'subscription'] as const).map((authentication) => ({
+const onGateway =
+  (authentication: AgentGateway['authentication']) =>
+  ({ runtime }: { runtime: AgentRuntime }): AgentGateway => ({
     runtime,
     authentication,
     gateway: { url, token: 'run' },
-  })),
-);
+  });
+const antigravityGateway = onGateway('subscription')(logins.gemini);
+const gateways = [
+  ...everyAgent.map(onGateway('api-key')),
+  ...[logins.claude, logins.codex].map(onGateway('subscription')),
+  antigravityGateway,
+];
 
 test.each(
   gateways,
@@ -167,18 +176,20 @@ test.each(
   session.kill();
 });
 
+const loginFiles = (files: AgentHome['files']) =>
+  Object.keys(files).filter((path) => /auth|token/.test(path));
+
 test.each(
-  gateways,
+  gateways.filter((access) => access !== antigravityGateway),
 )('$runtime: on a proxy ($authentication) the only token it is given is the proxy’s', (access) => {
   const { files, env } = agentLaunch(options(access));
-  const loginFiles = Object.keys(files).filter((path) => /auth|token/.test(path));
-  if (access.runtime !== 'gemini' || access.authentication === 'api-key') {
-    expect(Object.values(env)).toContain('run');
-    expect(loginFiles).toEqual([]);
-    return;
-  }
-  // `agy` on a subscription takes its token from a file, and calls it a login only when it has all of these.
-  const [login, beside] = loginFiles;
+  expect(Object.values(env)).toContain('run');
+  expect(loginFiles(files)).toEqual([]);
+});
+
+test('Gemini on a subscription is given the proxy’s token as a login file, which it reads as a login only when it has all of these', () => {
+  const { files } = agentLaunch(options(antigravityGateway));
+  const [login, beside] = loginFiles(files);
   expect(JSON.parse(files[login])).toEqual({
     token: {
       access_token: 'run',
@@ -193,15 +204,10 @@ test.each(
 });
 
 test('Gemini on a subscription sends every call to the proxy, whatever address it inherits', () => {
-  const access = {
-    runtime: 'gemini',
-    authentication: 'subscription',
-    gateway: { url, token: 'run' },
-  } as const;
   let env: Record<string, string | undefined> = {};
   const inherited = { CLOUD_CODE_URL: 'https://mine', AGY_LLM_GATEWAY_URL: 'https://mine' };
   const session = createAgentSession(
-    options(access, {
+    options(antigravityGateway, {
       env: inherited,
       spawn: (_, launch) => {
         env = launch.env;
