@@ -198,12 +198,10 @@ const fetchAntigravityLogin = (home: string): SignInTokens | null => {
   const { token } = JSON.parse(readFileSync(file, 'utf8')) ?? {};
   const { access_token, refresh_token, expiry } = token ?? {};
   if (!access_token || !refresh_token || !expiry) return null;
-  return {
-    accessToken: access_token,
-    refreshToken: refresh_token,
-    // why: `agy` wrote the end by this machine's clock, which can be hours behind on one that slept.
-    expiresIn: Math.floor((Date.parse(expiry) - Date.now()) / 1000),
-  };
+  // why: `agy` wrote the end by this machine's clock, which can be hours behind on one that slept.
+  const expiresIn = Math.floor((Date.parse(expiry) - Date.now()) / 1000);
+  if (!Number.isFinite(expiresIn) || expiresIn <= 0) return null;
+  return { accessToken: access_token, refreshToken: refresh_token, expiresIn };
 };
 
 const antigravityTokenFiles = (token: {

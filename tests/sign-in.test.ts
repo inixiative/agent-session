@@ -381,6 +381,18 @@ exit 1
     expect(down).not.toBeInstanceOf(LoginEndedError);
     expect(down.message).toBe('agy could not renew the Antigravity login');
   });
+  test('treats a non-positive or unparseable expiry as a temporary renewal failure', async () => {
+    setSystemTime(new Date('2026-12-26T04:10:54.604Z'));
+    for (const expiry of ['2026-12-26T04:10:54.604Z', '2026-12-26T03:00:00.000Z', 'not-a-date']) {
+      rmSync(join(directory, 'bin'), { recursive: true, force: true });
+      rmSync(join(directory, 'home'), { recursive: true, force: true });
+      const failure = await renewWith(
+        `echo '{"token":{"access_token":"ya29.stale","refresh_token":"1//stored","expiry":"${expiry}"}}' > "$cli/antigravity-oauth-token-unified"`,
+      ).renewed.catch((error) => error);
+      expect(failure).not.toBeInstanceOf(LoginEndedError);
+      expect(failure.message).toBe('agy could not renew the Antigravity login');
+    }
+  });
   test('refuses a home others can read', async () => {
     chmodSync(directory, 0o755);
     await expect(renewAntigravityLogin(directory, '1//stored')).rejects.toThrow('0700');
