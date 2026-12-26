@@ -41,7 +41,7 @@ Every transport implements the `HarnessSession` contract. Switching how a model 
 
 ```ts
 const session = createAgentSession({
-  // A proxy that holds the account, or a login: `{ runtime, accessToken }`, for one.
+  // A proxy that holds the account, or a Gemini login (`{ runtime: 'gemini', refreshToken }`).
   access: { runtime: 'claude', authentication: 'subscription', gateway: { url, token } },
   home, // a private 0700 directory for this agent alone; remove it afterwards
   cwd,
