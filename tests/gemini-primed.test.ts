@@ -674,6 +674,7 @@ describe('GeminiPrimedSessions', () => {
     expect((await sessions.decide(spec, { input: 'd' })).content).toBe('reply:d');
     expect(srv.createdSessions.filter((session) => !session.copyOf)).toHaveLength(2);
     expect(sessions.snapshot().generation).toBe(1);
+    expect([...dropped].filter((id) => !srv.closedSessions.includes(id))).toEqual([]);
   });
 
   test('every decision waiting on a preparation hears that it failed or that the sessions closed', async () => {

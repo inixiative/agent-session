@@ -846,8 +846,10 @@ export class GeminiPrimedSessions implements PrimedSessions {
       return await this._createSession(live, spec, deadline, { copyOf, admissionId, signal });
     } catch (error) {
       // why: a prepared session the server no longer has would refuse every later decision too.
-      if (error instanceof JsonRpcError && live.prepared.get(key) === prepared)
+      if (error instanceof JsonRpcError && live.prepared.get(key) === prepared) {
         live.prepared.delete(key);
+        this._closeSessionBestEffort(live, copyOf);
+      }
       throw error;
     }
   }
