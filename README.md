@@ -203,7 +203,7 @@ await Promise.all([claudeDecisions.close(), geminiDecisions.close()]);
 
 - **`CodexPrimedSessions`:** Hosts every key as a persisted thread on one `codex app-server` process and forks it ephemerally per decision. Prepare a private `CODEX_HOME` with `linkCodexLogin` so Codex refreshes `auth.json` in place without loading user `AGENTS.md` files or MCP servers.
 - **`ClaudePrimedSessions`:** Puts instructions and standing context in the appended system prompt (cached 1 hour via `CLAUDE_DECISION_CACHE_ENV`, per-cycle input cached 5 minutes) and keeps a pre-spawned spare session per key.
-- **`GeminiPrimedSessions`:** Multiplexes isolated ephemeral ACP sessions (`session/new` -> `session/prompt` -> `session/close`) over one warm `agy acp --stdio` process with a private `tools: []` agent file placed ahead of the per-session metadata so static prefixes hit cache.
+- **`GeminiPrimedSessions`:** Runs each decision on its own copy (`session/fork` -> `session/prompt` -> `session/close`) of one configured session that is never asked anything, inside one warm `agy acp --stdio` process with a private `tools: []` agent file placed ahead of the per-session metadata so static prefixes hit cache.
 - **Batched and in-session Claude decision hosts:** For high-fan-out Claude workloads, `ClaudeSubagentSessions` batches roles into side sessions and `ClaudeInSessionDecisions` attaches to a main `ClaudeCodeSession` via `session.extend(decisions)`. See [Primed decision hosts](./docs/REFERENCE.md#primed-decision-sessions).
 
 ## Subscription pools, routing, and limit polling

@@ -35,9 +35,11 @@ type PromptBehavior =
 
 interface AcpDoubleOptions {
   slowInitMs?: number;
-  slowSessionNewMs?: number;
-  hangSessionNew?: boolean | ((callIndex: number) => boolean);
+  slowNewMs?: number;
+  slowForkMs?: number;
+  hangCreate?: (method: 'session/new' | 'session/fork') => boolean;
   closeCapability?: boolean;
+  forkCapability?: boolean;
   omitConfigOptionsOnNew?: boolean;
   omitEffortOption?: boolean;
   omitConfigOptionsOnSet?: boolean;
@@ -56,13 +58,18 @@ function acpServer(opts: AcpDoubleOptions = {}) {
   const processes: ReturnType<typeof fakeProcess>[] = [];
   const argvs: string[][] = [];
   const envs: Record<string, string | undefined>[] = [];
-  const createdSessions: Array<{ sessionId: string; meta?: unknown; agentFileContent?: string }> =
-    [];
+  const createdSessions: Array<{
+    sessionId: string;
+    copyOf?: string;
+    meta?: unknown;
+    agentFileContent?: string;
+  }> = [];
+  const promptedSessions: string[] = [];
+  const configCalls: string[] = [];
   const closedSessions: string[] = [];
   const cancelledSessions: string[] = [];
   const permissionReplies: unknown[] = [];
   const appliedEfforts = new Map<string, string>();
-  let sessionNewAttempts = 0;
   let sessionSeq = 0;
   let promptSeq = 0;
 
@@ -130,7 +137,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
                 loadSession: true,
                 sessionCapabilities: {
                   ...(opts.closeCapability === false ? {} : { close: {} }),
-                  fork: {},
+                  ...(opts.forkCapability === false ? {} : { fork: {} }),
                 },
               },
               agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
@@ -140,13 +147,12 @@ function acpServer(opts: AcpDoubleOptions = {}) {
           else respondInit();
           return;
         }
-        case 'session/new': {
-          const attempt = ++sessionNewAttempts;
-          const shouldHang =
-            typeof opts.hangSessionNew === 'function'
-              ? opts.hangSessionNew(attempt)
-              : Boolean(opts.hangSessionNew);
-          if (shouldHang) return;
+        case 'session/new':
+        case 'session/fork': {
+          if (opts.hangCreate?.(m.method)) return;
+          const copyOf = m.method === 'session/fork' ? String(p.sessionId ?? '') : undefined;
+          if (copyOf !== undefined && !currentModels.has(copyOf))
+            return fail(-32002, `Session not found: ${copyOf}`);
           const finishNew = () => {
             const sid = `sess-${++sessionSeq}`;
             const sessionCwd = typeof p.cwd === 'string' ? p.cwd : options.cwd;
@@ -163,11 +169,13 @@ function acpServer(opts: AcpDoubleOptions = {}) {
             }
             createdSessions.push({
               sessionId: sid,
+              ...(copyOf ? { copyOf } : {}),
               meta: p._meta,
               agentFileContent,
             });
-            const model = opts.initialModel ?? 'gemini-4-neon';
-            const effort = opts.initialEffort ?? 'high';
+            // agy 1.6.4: a copy keeps its source's model and effort, and reads the agent file again.
+            const model = currentModels.get(copyOf ?? '') ?? opts.initialModel ?? 'gemini-4-neon';
+            const effort = currentEfforts.get(copyOf ?? '') ?? opts.initialEffort ?? 'high';
             currentModels.set(sid, model);
             currentEfforts.set(sid, effort);
             appliedEfforts.set(sid, effort);
@@ -176,7 +184,8 @@ function acpServer(opts: AcpDoubleOptions = {}) {
             }
             return reply({ sessionId: sid, configOptions: buildConfigOptions(sid) });
           };
-          if (opts.slowSessionNewMs) setTimeout(finishNew, opts.slowSessionNewMs);
+          const slowMs = copyOf ? opts.slowForkMs : opts.slowNewMs;
+          if (slowMs) setTimeout(finishNew, slowMs);
           else finishNew();
           return;
         }
@@ -188,6 +197,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
           const sid = String(p.sessionId ?? '');
           const configId = String(p.configId ?? '');
           const value = String(p.value ?? '');
+          configCalls.push(`${sid}:${configId}=${value}`);
           if (configId === 'model') {
             if (opts.acceptedModels && !opts.acceptedModels.includes(value)) {
               return fail(-32602, `Invalid value for config option 'model': ${value}`);
@@ -241,6 +251,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
           const promptArr = (p.prompt as Array<{ text?: string }>) ?? [];
           const text = promptArr[0]?.text ?? '';
           const idx = ++promptSeq;
+          promptedSessions.push(sid);
           const behavior = opts.behavior?.(text, idx) ?? 'answer';
 
           if (behavior === 'crash') {
@@ -388,6 +399,8 @@ function acpServer(opts: AcpDoubleOptions = {}) {
     argvs,
     envs,
     createdSessions,
+    promptedSessions,
+    configCalls,
     closedSessions,
     cancelledSessions,
     permissionReplies,
@@ -396,7 +409,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
 }
 
 describe('GeminiPrimedSessions', () => {
-  test('launches text-only ACP agent with stripped env, multiplexes decisions with zero history, and closes ephemeral sessions', async () => {
+  test('launches text-only ACP agent with stripped env, runs each decision on its own copy of one configured session, and closes the copies', async () => {
     const cwd = makeTempDir();
     const srv = acpServer();
     const events: PrimedEvent[] = [];
@@ -446,13 +459,23 @@ describe('GeminiPrimedSessions', () => {
     expect(r1.tokens?.input).toBe(1200);
     expect(r1.threadId).not.toBe(r2.threadId);
     expect(srv.processes).toHaveLength(1);
-    expect(srv.createdSessions).toHaveLength(2);
+    const [prepared, ...copies] = srv.createdSessions;
+    expect(copies.map((copy) => copy.copyOf)).toEqual(Array(2).fill(prepared?.sessionId));
+    expect(new Set<string | undefined>(srv.promptedSessions)).toEqual(
+      new Set([r1.threadId, r2.threadId]),
+    );
+    expect(srv.configCalls).toEqual([
+      `${prepared?.sessionId}:model=gemini-4-hydrogen`,
+      `${prepared?.sessionId}:thought_level=low`,
+    ]);
     // Standing context is placed in text-only.md (BEFORE Conversation ID for implicit prefix caching),
     // NOT in _meta.antigravity.systemPrompt.append (which sits AFTER Conversation ID).
-    expect(srv.createdSessions[0]?.meta).toBeUndefined();
-    expect(srv.createdSessions[0]?.agentFileContent).toContain('Custom text-only base.');
-    expect(srv.createdSessions[0]?.agentFileContent).toContain('Classify region.');
-    expect(srv.createdSessions[0]?.agentFileContent).toContain('Cron rules.');
+    expect(copies[0]?.meta).toBeUndefined();
+    expect(copies[0]?.agentFileContent).toContain('Custom text-only base.');
+    expect(copies[0]?.agentFileContent).toContain('Classify region.');
+    expect(copies[0]?.agentFileContent).toContain('Cron rules.');
+    expect(prepared?.agentFileContent).toContain('NO INSTRUCTIONS');
+    expect(prepared?.agentFileContent).not.toContain('Classify region.');
 
     await tick(10);
     expect(srv.closedSessions).toHaveLength(2);
@@ -460,9 +483,9 @@ describe('GeminiPrimedSessions', () => {
     expect(events.some((e) => e.type === 'decision')).toBe(true);
   });
 
-  test('serializes write -> session/new across concurrent regions, preserves frontmatter with --- in context, and handles session/new timeouts, aborts & close', async () => {
-    // 1. Concurrent distinct regions with delayed session/new never cross-contaminate text-only.md
-    const slowSrv = acpServer({ slowSessionNewMs: 25 });
+  test('serializes write -> session/fork across concurrent regions, preserves frontmatter with --- in context, and handles session/fork timeouts, aborts & close', async () => {
+    // 1. Concurrent distinct regions with delayed session/fork never cross-contaminate text-only.md
+    const slowSrv = acpServer({ slowForkMs: 25 });
     const slowSessions = new GeminiPrimedSessions({
       cwd: makeTempDir(),
       model: 'gemini-4-hydrogen',
@@ -497,8 +520,8 @@ describe('GeminiPrimedSessions', () => {
     expect(sessB?.agentFileContent).toContain('Region B instructions.');
     expect(sessB?.agentFileContent).not.toContain('Region A instructions.');
 
-    // 2. Timeout waiting on _sessionCreateSlots reports 'timeout' (not 'busy') and late session/new closes cleanly
-    const lateSrv = acpServer({ slowSessionNewMs: 60 });
+    // 2. Timeout waiting on _sessionCreateSlots reports 'timeout' (not 'busy') and late session/fork closes cleanly
+    const lateSrv = acpServer({ slowForkMs: 60 });
     const lateSessions = new GeminiPrimedSessions({
       cwd: makeTempDir(),
       model: 'gemini-4-hydrogen',
@@ -525,7 +548,7 @@ describe('GeminiPrimedSessions', () => {
       dispatch: 'not-dispatched',
       settled: true,
     });
-    // Wait for late session/new to settle and auto-close, keeping the process alive
+    // Wait for late session/fork to settle and auto-close, keeping the process alive
     await tick(80);
     expect(lateSrv.closedSessions).toHaveLength(1);
     expect(lateSessions.snapshot().processAlive).toBe(true);
@@ -535,9 +558,12 @@ describe('GeminiPrimedSessions', () => {
     );
     expect(afterLate.content).toBe('reply:ok');
 
-    // 3. Hanging session/new aborted by caller recycles after cancelAckMs, releases _sessionCreateSlots, and recovers
+    // 3. Hanging session/fork aborted by caller recycles after cancelAckMs, releases _sessionCreateSlots, and recovers
     const hangEvents: PrimedEvent[] = [];
-    const hangSrv = acpServer({ hangSessionNew: (attempt) => attempt === 1 });
+    let forks = 0;
+    const hangSrv = acpServer({
+      hangCreate: (method) => method === 'session/fork' && ++forks === 1,
+    });
     const hangSessions = new GeminiPrimedSessions({
       cwd: makeTempDir(),
       model: 'gemini-4-hydrogen',
@@ -562,7 +588,7 @@ describe('GeminiPrimedSessions', () => {
     await tick(70);
     expect(
       hangEvents.some(
-        (e) => e.type === 'process-recycled' && e.reason === 'unacknowledged-session-new',
+        (e) => e.type === 'process-recycled' && e.reason === 'unacknowledged-session-create',
       ),
     ).toBe(true);
     const recoveredAfterHang = await hangSessions.decide(
@@ -573,7 +599,7 @@ describe('GeminiPrimedSessions', () => {
     expect(hangSessions.snapshot().generation).toBe(2);
 
     // 4. close() drains waiters queued behind _sessionCreateSlots
-    const drainSrv = acpServer({ slowSessionNewMs: 60 });
+    const drainSrv = acpServer({ slowForkMs: 60 });
     const drainSessions = new GeminiPrimedSessions({
       cwd: makeTempDir(),
       model: 'gemini-4-hydrogen',
@@ -593,6 +619,76 @@ describe('GeminiPrimedSessions', () => {
     });
     await inCreate;
     await closePromise;
+  });
+
+  test('prepares one session per model and effort, whoever asks first', async () => {
+    const srv = acpServer({ slowNewMs: 25 });
+    const sessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      effort: 'low',
+      spawn: srv.spawn,
+    });
+    cleanup.push(() => sessions.close());
+    const spec = { key: 'k', instructions: 'i' };
+
+    // The first caller giving up doesn't cost the second its answer.
+    const gone = new AbortController();
+    const first = sessions.decide(spec, { input: 'a', signal: gone.signal }).catch((e) => e);
+    const second = sessions.decide(spec, { input: 'b' });
+    await tick(5);
+    gone.abort();
+    expect(await first).toMatchObject({ reason: 'aborted', dispatch: 'not-dispatched' });
+    expect((await second).content).toBe('reply:b');
+
+    await sessions.decide(spec, { input: 'c', effort: 'high' });
+    await sessions.decide(spec, { input: 'd' });
+    const prepared = srv.createdSessions.filter((session) => !session.copyOf);
+    expect(prepared).toHaveLength(2);
+    expect(srv.createdSessions.filter((session) => session.copyOf)).toHaveLength(3);
+    for (const { sessionId } of prepared) {
+      expect(srv.promptedSessions).not.toContain(sessionId);
+      expect(srv.closedSessions).not.toContain(sessionId);
+    }
+  });
+
+  test('a session that cannot be prepared fails its decisions, and the next one prepares again', async () => {
+    let creates = 0;
+    const events: PrimedEvent[] = [];
+    const srv = acpServer({
+      hangCreate: (method) => method === 'session/new' && ++creates === 1,
+    });
+    const sessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      startupTimeoutMs: 30,
+      cancelAckMs: 20,
+      spawn: srv.spawn,
+      onEvent: (event) => events.push(event),
+    });
+    cleanup.push(() => sessions.close());
+    const spec = { key: 'k', instructions: 'i' };
+    await expect(sessions.decide(spec, { input: 'x' })).rejects.toMatchObject({
+      reason: 'timeout',
+      dispatch: 'not-dispatched',
+      admissionId: expect.any(String),
+    });
+    await tick(40);
+    expect(events).toContainEqual({
+      type: 'process-recycled',
+      generation: 1,
+      reason: 'unacknowledged-session-create',
+    });
+    expect((await sessions.decide(spec, { input: 'y' })).content).toBe('reply:y');
+    expect(sessions.snapshot().generation).toBe(2);
+
+    const noFork = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      spawn: acpServer({ forkCapability: false }).spawn,
+    });
+    cleanup.push(() => noFork.close());
+    await expect(noFork.start()).rejects.toThrow(/session\/fork/);
   });
 
   test('refuses cwd inside a git checkout (including symlinks) and refuses symlinked agent file', async () => {
