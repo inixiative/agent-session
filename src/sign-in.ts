@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -28,6 +29,13 @@ export interface SignInTokens {
   accessToken: string;
   refreshToken?: string;
   idToken?: string;
+  /** Antigravity only: the seconds the access token has left. */
+  expiresIn?: number;
+}
+
+/** The provider no longer accepts the stored login: only a new sign-in helps. */
+export class LoginEndedError extends Error {
+  override name = 'LoginEndedError';
 }
 
 /** A sign-in command on a terminal: what it prints, what is typed into it, how it ends. */
@@ -184,13 +192,16 @@ const fetchCodexLoginOrThrow = (profileDirectory: string): SignInTokens => {
 const ANTIGRAVITY_LOGIN_FILE = '.gemini/antigravity-cli/antigravity-oauth-token-unified';
 const antigravityLoginFilePath = (home: string) => join(home, ANTIGRAVITY_LOGIN_FILE);
 
-const fetchAntigravityLoginOrThrow = (profileDirectory: string): SignInTokens => {
-  const file = antigravityLoginFilePath(profileDirectory);
-  if (!existsSync(file)) throw Error('agy login left no Antigravity login');
+const fetchAntigravityLogin = (home: string): SignInTokens | null => {
+  const file = antigravityLoginFilePath(home);
+  if (!existsSync(file)) return null;
   const { token } = JSON.parse(readFileSync(file, 'utf8')) ?? {};
-  const { access_token, refresh_token } = token ?? {};
-  if (!access_token || !refresh_token) throw Error('agy login left no Antigravity login');
-  return { accessToken: access_token, refreshToken: refresh_token };
+  const { access_token, refresh_token, expiry } = token ?? {};
+  if (!access_token || !refresh_token || !expiry) return null;
+  // why: `agy` wrote the end by this machine's clock, which can be hours behind on one that slept.
+  const expiresIn = Math.floor((Date.parse(expiry) - Date.now()) / 1000);
+  if (!Number.isFinite(expiresIn) || expiresIn <= 0) return null;
+  return { accessToken: access_token, refreshToken: refresh_token, expiresIn };
 };
 
 const antigravityTokenFiles = (token: {
@@ -232,6 +243,51 @@ export function writeAntigravityLogin(home: string, refreshToken: string) {
     writePrivateFile(join(home, name), content);
 }
 
+const antigravityEnvironment = (home: string, path: string | undefined) => ({
+  PATH: path,
+  HOME: home,
+  XDG_CONFIG_HOME: join(home, '.config'),
+  XDG_CACHE_HOME: join(home, '.cache'),
+  XDG_DATA_HOME: join(home, '.local', 'share'),
+  AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+});
+
+// why: `agy` prints the same line for a login Google ended and for Google being down; its log tells them apart.
+const antigravityLoginEnded = (home: string) => {
+  const directory = join(home, '.gemini', 'antigravity-cli', 'log');
+  return (
+    existsSync(directory) &&
+    readdirSync(directory).some((name) =>
+      readFileSync(join(directory, name), 'utf8').includes(
+        'token refresh failed: oauth2: "invalid_grant"',
+      ),
+    )
+  );
+};
+
+/**
+ * Has `agy` renew a stored login, in an existing private home that holds nothing else. Rejects with
+ * `LoginEndedError` when Google has ended the login; after any other failure, try again.
+ */
+export async function renewAntigravityLogin(
+  home: string,
+  refreshToken: string,
+  { env = inheritedProcessEnv() }: Pick<SignInOptions, 'env'> = {},
+): Promise<SignInTokens> {
+  assertPrivateDirectory(home);
+  writeAntigravityLogin(home, refreshToken);
+  // why: listing the models is the smallest command that needs the login, and it asks no model.
+  const child = Bun.spawn(['agy', 'models'], {
+    env: antigravityEnvironment(home, env.PATH),
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  await child.exited;
+  const login = fetchAntigravityLogin(home);
+  if (login) return login;
+  if (antigravityLoginEnded(home)) throw new LoginEndedError('Google ended this Antigravity login');
+  throw Error('agy could not renew the Antigravity login');
+}
+
 function signInCommand(runtime: SignInRuntime, deviceAuth?: boolean) {
   if (runtime === 'agy') return ['agy', 'login', '--no-browser'];
   if (runtime === 'claude') return ['claude', 'setup-token'];
@@ -248,14 +304,7 @@ function fetchSignInEnvironmentOrThrow(runtime: SignInRuntime, options: SignInOp
     // why: an earlier login left here would be returned as this sign-in's.
     if (existsSync(antigravityLoginFilePath(profileDirectory)))
       throw Error('This profile directory already holds an Antigravity login');
-    return {
-      PATH: source.PATH,
-      HOME: profileDirectory,
-      XDG_CONFIG_HOME: join(profileDirectory, '.config'),
-      XDG_CACHE_HOME: join(profileDirectory, '.cache'),
-      XDG_DATA_HOME: join(profileDirectory, '.local', 'share'),
-      AGY_CLI_DISABLE_AUTO_UPDATE: '1',
-    };
+    return antigravityEnvironment(profileDirectory, source.PATH);
   }
   const env: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(source)) if (!COMPETING_ENV.test(key)) env[key] = value;
@@ -341,7 +390,9 @@ export function startSignIn(runtime: SignInRuntime, options: SignInOptions): Sig
     if (exit !== 0) throw Error(`${command} did not finish`);
     if (runtime === 'agy') {
       if (!page || !sent) throw Error('Antigravity did not complete a new sign-in');
-      return fetchAntigravityLoginOrThrow(profileDirectory);
+      const login = fetchAntigravityLogin(profileDirectory);
+      if (!login) throw Error('agy login left no Antigravity login');
+      return login;
     }
     if (runtime === 'codex') return fetchCodexLoginOrThrow(profileDirectory);
     if (!token) throw Error(`${command} did not print a token`);
