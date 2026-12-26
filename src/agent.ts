@@ -16,21 +16,12 @@ import {
   antigravityLoginFiles,
   CODEX_FILE_CREDENTIAL_CONFIG,
   COMPETING_ENV,
-  codexLoginFile,
 } from './sign-in';
 import { createSession, type TransportConfigs } from './transports';
 
-/** A lent subscription login. */
-export type AgentLogin =
-  | { readonly runtime: 'claude'; readonly accessToken: string }
-  | {
-      readonly runtime: 'codex';
-      readonly accessToken: string;
-      readonly idToken: string;
-      readonly accountId: string;
-    }
-  | { readonly runtime: 'gemini'; readonly refreshToken: string };
-export type AgentRuntime = AgentLogin['runtime'];
+/** A lent subscription login. Claude and Codex run through a proxy only. */
+export type AgentLogin = { readonly runtime: 'gemini'; readonly refreshToken: string };
+export type AgentRuntime = 'claude' | 'codex' | 'gemini';
 
 /**
  * A proxy that holds the account and makes the calls, as Kingdom's does. `token` signs the agent in
@@ -45,7 +36,7 @@ export interface AgentGateway<Runtime extends AgentRuntime = AgentRuntime> {
 /** What an agent runs on. */
 export type AgentAccess = AgentLogin | AgentGateway;
 type AccessOf<Runtime extends AgentRuntime> =
-  | (AgentLogin & { runtime: Runtime })
+  | Extract<AgentLogin, { runtime: Runtime }>
   | AgentGateway<Runtime>;
 
 export interface AgentOptions {
@@ -162,20 +153,16 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
       env: {
         CLAUDE_CONFIG_DIR: join(home, '.claude'),
         ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
-        ...('gateway' in access
-          ? {
-              ANTHROPIC_BASE_URL: access.gateway.url,
-              // why: a repository's settings can name a proxy, Bedrock or Vertex address, which would be sent the token.
-              CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
-              ...(access.authentication === 'subscription'
-                ? { CLAUDE_CODE_OAUTH_TOKEN: access.gateway.token }
-                : {
-                    ANTHROPIC_AUTH_TOKEN: access.gateway.token,
-                    // why: a proxy drops the headers these need, and their fields are refused without them.
-                    CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
-                  }),
-            }
-          : { CLAUDE_CODE_OAUTH_TOKEN: access.accessToken }),
+        ANTHROPIC_BASE_URL: access.gateway.url,
+        // why: a repository's settings can name a proxy, Bedrock or Vertex address, which would be sent the token.
+        CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
+        ...(access.authentication === 'subscription'
+          ? { CLAUDE_CODE_OAUTH_TOKEN: access.gateway.token }
+          : {
+              ANTHROPIC_AUTH_TOKEN: access.gateway.token,
+              // why: a proxy drops the headers these need, and their fields are refused without them.
+              CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS: '1',
+            }),
       },
     }),
     session: (access, common, permissionMode, webSearch) => ({
@@ -183,17 +170,11 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
       config: {
         ...common,
         settings: {
-          // why: a repository's own settings can name another address, which would be sent the login.
-          ...('gateway' in access
-            ? {}
-            : { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }),
           permissions: { deny: webSearch ? [] : ['WebSearch', 'WebFetch'] },
           // why: a skill's commands run with no tool call to show for them.
           disableSkillShellExecution: true,
         },
-        ...('gateway' in access && access.authentication === 'api-key'
-          ? { gatewayToken: access.gateway.token }
-          : {}),
+        ...(access.authentication === 'api-key' ? { gatewayToken: access.gateway.token } : {}),
         permissionMode,
         maxTurns: null,
         toolGate: permissionMode !== 'bypassPermissions',
@@ -205,18 +186,19 @@ const AGENTS: { readonly [Runtime in AgentRuntime]: Agent<AccessOf<Runtime>> } =
     addresses: ['chatgpt.com:443'],
     home: (access, { home }, webSearch) => ({
       files: {
-        ...('gateway' in access ? {} : { '.codex/auth.json': codexLoginFile(access) }),
         '.codex/config.toml': `${CODEX_FILE_CREDENTIAL_CONFIG}web_search = "${codexWebSearch(webSearch)}"
-${'gateway' in access ? 'model_provider = "gateway"\n' : ''}[features]
+model_provider = "gateway"
+[features]
 apps = false
 goals = false
 plugins = false
 remote_plugin = false
-${'gateway' in access ? `[model_providers.gateway]\n${tomlLines(codexGateway(access.gateway.url))}` : ''}`,
+[model_providers.gateway]
+${tomlLines(codexGateway(access.gateway.url))}`,
       },
       env: {
         CODEX_HOME: join(home, '.codex'),
-        ...('gateway' in access ? { AGENT_GATEWAY_TOKEN: access.gateway.token } : {}),
+        AGENT_GATEWAY_TOKEN: access.gateway.token,
       },
     }),
     session: (access, common, permissionMode, webSearch) => ({
@@ -227,12 +209,8 @@ ${'gateway' in access ? `[model_providers.gateway]\n${tomlLines(codexGateway(acc
           ...codexPermissions(permissionMode),
           // why: a repository's own `.codex/config.toml` outranks the one in its home, not this.
           config: {
-            ...('gateway' in access
-              ? {
-                  model_provider: 'gateway',
-                  'model_providers.gateway': codexGateway(access.gateway.url),
-                }
-              : {}),
+            model_provider: 'gateway',
+            'model_providers.gateway': codexGateway(access.gateway.url),
             web_search: codexWebSearch(webSearch),
             'features.apps': false,
             // why: a goal has Codex start turns nobody sent.

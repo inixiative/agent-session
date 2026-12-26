@@ -21,7 +21,6 @@ import {
   type SignInProcess,
   startSignIn,
   writeAntigravityLogin,
-  writeCodexLogin,
 } from '../src/sign-in';
 
 const TOKEN = `sk-ant-oat01-${'x'.repeat(40)}`;
@@ -396,29 +395,6 @@ exit 1
   test('refuses a home others can read', async () => {
     chmodSync(directory, 0o755);
     await expect(renewAntigravityLogin(directory, '1//stored')).rejects.toThrow('0700');
-  });
-});
-
-test('a stored Codex login holds only the account and short-lived credentials', () => {
-  const login = {
-    accessToken: 'token',
-    idToken: 'identity',
-    accountId: 'account',
-    refreshToken: 'never-copy',
-  };
-  writeCodexLogin(directory, login);
-  const file = join(directory, 'auth.json');
-  expect(statSync(file).mode & 0o777).toBe(0o600);
-  expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
-    OPENAI_API_KEY: null,
-    auth_mode: 'chatgpt',
-    tokens: {
-      access_token: 'token',
-      id_token: 'identity',
-      account_id: 'account',
-      refresh_token: '',
-    },
-    last_refresh: expect.any(String),
   });
 });
 
