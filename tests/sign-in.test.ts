@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from 'bun:test';
 import {
   chmodSync,
   lstatSync,
@@ -15,7 +15,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
   assertPrivateDirectory,
+  LoginEndedError,
   linkCodexLogin,
+  renewAntigravityLogin,
   type SignInProcess,
   startSignIn,
   writeAntigravityLogin,
@@ -30,6 +32,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'sign-in-'));
 });
 afterEach(() => {
+  setSystemTime();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -249,13 +252,24 @@ describe('Antigravity sign-in', () => {
     expect(() => signIn.sendCode('replay')).toThrow();
     expect(cli.typed).toEqual(['private-code\r']);
     cli.say('private-code\n');
+    setSystemTime(new Date('2026-12-26T03:10:54.604Z'));
     mkdirSync(dirname(loginFilePath()), { recursive: true });
     writeFileSync(
       loginFilePath(),
-      JSON.stringify({ token: { access_token: 'access', refresh_token: 'refresh' } }),
+      JSON.stringify({
+        token: {
+          access_token: 'access',
+          refresh_token: 'refresh',
+          expiry: '2026-12-26T04:10:54.604362799Z',
+        },
+      }),
     );
     cli.end(0);
-    expect(await signIn.result).toEqual({ accessToken: 'access', refreshToken: 'refresh' });
+    expect(await signIn.result).toEqual({
+      accessToken: 'access',
+      refreshToken: 'refresh',
+      expiresIn: 3600,
+    });
     expect(output).toEqual([]);
   });
   test('finds the consent URL even after a partial URL in the same terminal write', async () => {
@@ -314,6 +328,62 @@ describe('Antigravity sign-in', () => {
     const signIn = startSignIn('agy', { profileDirectory: '.', spawn: cli.spawn });
     await expect(signIn.result).rejects.toThrow('private profile');
     expect(cli.seen.argv).toEqual([]);
+  });
+});
+
+describe('renewAntigravityLogin', () => {
+  // What `agy` 1.6.1 does with a stored login, recorded offline against a made-up Google.
+  const renewWith = (onToken: string) => {
+    const bin = join(directory, 'bin');
+    const home = join(directory, 'home');
+    for (const path of [bin, home]) mkdirSync(path, { mode: 0o700 });
+    writeFileSync(
+      join(bin, 'agy'),
+      `#!/bin/sh
+cli="$HOME/.gemini/antigravity-cli"
+/bin/mkdir -p "$cli/log"
+echo "$* key=$GEMINI_API_KEY" > "$HOME/ran"
+${onToken}
+echo 'Error: Please sign in to view available models.' >&2
+exit 1
+`,
+      { mode: 0o700 },
+    );
+    const env = { PATH: bin, GEMINI_API_KEY: 'another-login' };
+    return { home, renewed: renewAntigravityLogin(home, '1//stored', { env }) };
+  };
+
+  test('returns the token `agy` wrote and how long it lasts, whatever the command itself says', async () => {
+    setSystemTime(new Date('2026-12-26T03:10:54.604Z'));
+    const { home, renewed } = renewWith(
+      `echo '{"token":{"access_token":"ya29.renewed","refresh_token":"1//stored","expiry":"2026-12-26T04:10:54.604362799Z"}}' > "$cli/antigravity-oauth-token-unified"`,
+    );
+    expect(await renewed).toEqual({
+      accessToken: 'ya29.renewed',
+      refreshToken: '1//stored',
+      expiresIn: 3600,
+    });
+    expect(readFileSync(join(home, 'ran'), 'utf8')).toBe('models key=\n');
+  });
+  test('tells a login Google ended from Google being down', async () => {
+    const logged = (line: string) =>
+      renewWith(`echo '${line}' > "$cli/log/cli-20261226_031117.log"`).renewed;
+    await expect(
+      logged(
+        'W1226 browser.go:404] token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."',
+      ),
+    ).rejects.toBeInstanceOf(LoginEndedError);
+    rmSync(join(directory, 'bin'), { recursive: true });
+    rmSync(join(directory, 'home'), { recursive: true });
+    const down = await logged(
+      'W1226 browser.go:404] token refresh failed: oauth2: cannot fetch token: 503 Service Unavailable',
+    ).catch((error) => error);
+    expect(down).not.toBeInstanceOf(LoginEndedError);
+    expect(down.message).toBe('agy could not renew the Antigravity login');
+  });
+  test('refuses a home others can read', async () => {
+    chmodSync(directory, 0o755);
+    await expect(renewAntigravityLogin(directory, '1//stored')).rejects.toThrow('0700');
   });
 });
 

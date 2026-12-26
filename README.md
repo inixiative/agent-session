@@ -320,7 +320,7 @@ if (tokens.refreshToken) writeAntigravityLogin('/var/run/agy-home', tokens.refre
 | --- | --- |
 | `@inixiative/agent-session` | Full API: all session adapters, `TRANSPORTS`, `createSession`, primed hosts, keeper, limits, `SubscriptionPool`, routing, `startSignIn`, and `@inixiative/secret-scratch` re-exports. |
 | `@inixiative/agent-session/routing` | Pure deterministic candidate ranking (`rankCandidates`, `assessCandidate`, `rankSubscriptionAccounts`, `repositoryIdentity`, `ROUTING_STRATEGIES`, `resolveOrdering`). |
-| `@inixiative/agent-session/sign-in` | Headless PTY sign-in (`startSignIn`) and credential staging (`linkCodexLogin`, `writeCodexLogin`, `writeAntigravityLogin`, `assertPrivateDirectory`). |
+| `@inixiative/agent-session/sign-in` | Headless PTY sign-in (`startSignIn`) and credential staging (`linkCodexLogin`, `writeCodexLogin`, `writeAntigravityLogin`, `assertPrivateDirectory`) and renewal (`renewAntigravityLogin`). |
 | `@inixiative/agent-session/gateway` | Strict Zod-validated SSE frame parser and response decoder (`gatewayEvents`, `decodeGateway`, `GatewayError`) for Codex and Gemini streams. |
 | `@inixiative/agent-session/muse-env` | Zero-import `MUSE_COMPETING_ENV` regex for callers invoking the `muse` CLI directly. |
 
