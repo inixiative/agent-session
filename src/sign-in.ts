@@ -158,27 +158,6 @@ export function linkCodexLogin(
   }
 }
 
-type StoredCodexLogin = { idToken: string; accessToken: string; accountId: string };
-
-/** What Codex's `auth.json` says for a stored login. It holds no refresh token. */
-export const codexLoginFile = (login: StoredCodexLogin) =>
-  JSON.stringify({
-    OPENAI_API_KEY: null,
-    auth_mode: 'chatgpt',
-    tokens: {
-      id_token: login.idToken,
-      access_token: login.accessToken,
-      account_id: login.accountId,
-      refresh_token: '',
-    },
-    last_refresh: new Date().toISOString(),
-  });
-
-/** Puts a stored Codex login in a private `CODEX_HOME`. */
-export function writeCodexLogin(codexHome: string, login: StoredCodexLogin) {
-  writePrivateFile(join(codexHome, 'auth.json'), codexLoginFile(login));
-}
-
 const fetchCodexLoginOrThrow = (profileDirectory: string): SignInTokens => {
   const file = join(profileDirectory, 'auth.json');
   if (!existsSync(file)) throw Error('codex login left no ChatGPT login');

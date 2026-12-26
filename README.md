@@ -312,7 +312,7 @@ if (tokens.refreshToken) writeAntigravityLogin('/var/run/agy-home', tokens.refre
 ```
 
 - **Reference-based secrets:** Re-exported from `@inixiative/secret-scratch`. The host (or an MCP tool the agent calls) writes secrets via `pad.env` or `pad.write`, or pipes them to a command's stdin via `pad.pipe`, so the agent never reads raw values.
-- **Headless sign-in:** `startSignIn('claude' | 'codex' | 'agy', options)` runs `claude setup-token`, `codex login` (with optional `deviceAuth: true`), or `agy login --no-browser` in an isolated directory while masking printed tokens from `onOutput`. `agy` requires an existing, absolute, owned `0700` directory that holds no Antigravity login yet. `writeCodexLogin` and `writeAntigravityLogin` stage stored logins for headless hosts.
+- **Headless sign-in:** `startSignIn('claude' | 'codex' | 'agy', options)` runs `claude setup-token`, `codex login` (with optional `deviceAuth: true`), or `agy login --no-browser` in an isolated directory while masking printed tokens from `onOutput`. `agy` requires an existing, absolute, owned `0700` directory that holds no Antigravity login yet. `writeAntigravityLogin` stages a stored Antigravity login for headless hosts.
 
 ## Package entry points
 
@@ -320,7 +320,7 @@ if (tokens.refreshToken) writeAntigravityLogin('/var/run/agy-home', tokens.refre
 | --- | --- |
 | `@inixiative/agent-session` | Full API: all session adapters, `TRANSPORTS`, `createSession`, primed hosts, keeper, limits, `SubscriptionPool`, routing, `startSignIn`, and `@inixiative/secret-scratch` re-exports. |
 | `@inixiative/agent-session/routing` | Pure deterministic candidate ranking (`rankCandidates`, `assessCandidate`, `rankSubscriptionAccounts`, `repositoryIdentity`, `ROUTING_STRATEGIES`, `resolveOrdering`). |
-| `@inixiative/agent-session/sign-in` | Headless PTY sign-in (`startSignIn`) and credential staging (`linkCodexLogin`, `writeCodexLogin`, `writeAntigravityLogin`, `assertPrivateDirectory`) and renewal (`renewAntigravityLogin`). |
+| `@inixiative/agent-session/sign-in` | Headless PTY sign-in (`startSignIn`), credential staging (`linkCodexLogin`, `writeAntigravityLogin`, `assertPrivateDirectory`), and renewal (`renewAntigravityLogin`). |
 | `@inixiative/agent-session/gateway` | Strict Zod-validated SSE frame parser and response decoder (`gatewayEvents`, `decodeGateway`, `GatewayError`) for Codex and Gemini streams. |
 | `@inixiative/agent-session/muse-env` | Zero-import `MUSE_COMPETING_ENV` regex for callers invoking the `muse` CLI directly. |
 

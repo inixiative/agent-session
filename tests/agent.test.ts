@@ -17,17 +17,24 @@ import {
 } from '../src';
 import { fakeProcess, tick } from './helpers/fake-process';
 
-const logins: Record<AgentLogin['runtime'], AgentLogin> = {
-  claude: { runtime: 'claude', accessToken: 'claude-access' },
-  codex: {
-    runtime: 'codex',
-    accessToken: 'codex-access',
-    idToken: 'codex-id',
-    accountId: 'account',
-  },
-  gemini: { runtime: 'gemini', refreshToken: 'gemini-refresh' },
+const url = 'https://kingdom.example/gateway/run';
+const onGateway =
+  (authentication: AgentGateway['authentication']) =>
+  (runtime: AgentRuntime): AgentGateway => ({
+    runtime,
+    authentication,
+    gateway: { url, token: 'run' },
+  });
+const runtimes: readonly AgentRuntime[] = ['claude', 'codex', 'gemini'];
+const geminiLogin: AgentLogin = { runtime: 'gemini', refreshToken: 'gemini-refresh' };
+const subscriptionGateways = {
+  claude: onGateway('subscription')('claude'),
+  codex: onGateway('subscription')('codex'),
+  gemini: onGateway('subscription')('gemini'),
 };
-const everyAgent = Object.values(logins);
+const everyAccess: readonly AgentAccess[] = [...Object.values(subscriptionGateways), geminiLogin];
+const gateways = [...runtimes.map(onGateway('api-key')), ...Object.values(subscriptionGateways)];
+const antigravityGateway = subscriptionGateways.gemini;
 
 let home: string;
 beforeEach(() => {
@@ -51,8 +58,8 @@ const said = (access: AgentAccess, more: Partial<AgentOptions> = {}) => {
 };
 
 test.each(
-  everyAgent,
-)('$runtime: the same request starts it, on the lent login alone', async (login) => {
+  everyAccess,
+)('$runtime: the same request starts it without leaking competing credentials', async (access) => {
   process.env.ANTHROPIC_BASE_URL = 'https://elsewhere.example';
   const elsewhere = {
     CLAUDE_CODE_USE_BEDROCK: '1',
@@ -64,7 +71,7 @@ test.each(
   let env: Record<string, string | undefined> = {};
   const { proc } = fakeProcess();
   const session = createAgentSession(
-    options(login, {
+    options(access, {
       instructions: 'Plan the work.',
       env: { ...elsewhere, HOME: '/someone-else', EXTRA: 'kept' },
       spawn: (command, launch) => {
@@ -75,48 +82,52 @@ test.each(
     }),
   );
   await Promise.race([session.start().catch(() => {}), tick(20)]);
-  expect(argv[0]).toBe(agentBinary(login.runtime));
+  expect(argv[0]).toBe(agentBinary(access.runtime));
   expect(env).toMatchObject({ HOME: home, EXTRA: 'kept' });
-  for (const name of ['ANTHROPIC_BASE_URL', ...Object.keys(elsewhere)])
-    if (login.runtime === 'gemini' || !name.startsWith('AGY_')) expect(env[name]).toBeUndefined();
-  expect(agentAddresses(login).length).toBeGreaterThan(0);
+  for (const name of Object.keys(elsewhere))
+    if (access.runtime === 'gemini' || !name.startsWith('AGY_')) expect(env[name]).toBeUndefined();
+  if (access.runtime === 'claude') expect(env.ANTHROPIC_BASE_URL).toBe(url);
+  else expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+  expect(agentAddresses(access).length).toBeGreaterThan(0);
   session.kill();
 });
 
-test.each(everyAgent)('$runtime: its files are readable by their owner alone', (login) => {
-  createAgentSession(options(login));
-  for (const [name, content] of Object.entries(agentLaunch(options(login)).files)) {
+test.each(everyAccess)('$runtime: its files are readable by their owner alone', (access) => {
+  createAgentSession(options(access));
+  for (const [name, content] of Object.entries(agentLaunch(options(access)).files)) {
     const file = join(home, name);
     expect(statSync(file).mode & 0o077).toBe(0);
-    if (!name.endsWith('auth.json')) expect(readFileSync(file, 'utf8')).toBe(content);
+    expect(readFileSync(file, 'utf8')).toBe(content);
   }
 });
 
 test('the web is off unless it is asked for', () => {
-  expect(said(logins.claude)).toContain('"deny":["WebSearch","WebFetch"]');
-  expect(said(logins.codex)).toContain('web_search = "disabled"');
-  expect(said(logins.gemini)).not.toContain('search_web');
+  expect(said(subscriptionGateways.claude)).toContain('"deny":["WebSearch","WebFetch"]');
+  expect(said(subscriptionGateways.codex)).toContain('web_search = "disabled"');
+  expect(said(subscriptionGateways.gemini)).not.toContain('search_web');
   // A repository's own Codex settings outrank the ones in its home, and not these.
-  const codex = agentLaunch(options(logins.codex));
+  const codex = agentLaunch(options(subscriptionGateways.codex));
   if (codex.kind !== 'codex-app-server') throw Error('Codex runs its app server');
   expect(codex.config.appServer?.config).toMatchObject({ web_search: 'disabled' });
 
-  expect(said(logins.claude, { webSearch: true })).toContain('"deny":[]');
-  expect(said(logins.codex, { webSearch: true })).toContain('web_search = "live"');
-  expect(said(logins.gemini, { webSearch: true })).toContain('search_web');
+  expect(said(subscriptionGateways.claude, { webSearch: true })).toContain('"deny":[]');
+  expect(said(subscriptionGateways.codex, { webSearch: true })).toContain('web_search = "live"');
+  expect(said(subscriptionGateways.gemini, { webSearch: true })).toContain('search_web');
 });
 
 test("what the account's owner linked to it stays out of reach", () => {
-  expect(agentLaunch(options(logins.claude)).env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false');
+  expect(agentLaunch(options(subscriptionGateways.claude)).env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe(
+    'false',
+  );
   for (const feature of ['apps', 'plugins', 'remote_plugin'])
-    expect(said(logins.codex)).toContain(`"features.${feature}":false`);
-  expect(said(logins.gemini)).toMatch(/plugins: \[\]\nmcpServers: \[\]/);
+    expect(said(subscriptionGateways.codex)).toContain(`"features.${feature}":false`);
+  expect(said(subscriptionGateways.gemini)).toMatch(/plugins: \[\]\nmcpServers: \[\]/);
 });
 
-test("a project's own settings cannot send Claude's login elsewhere or run a skill's commands", async () => {
+test("a project's own settings cannot redirect Claude or run a skill's commands", async () => {
   let argv: readonly string[] = [];
   const session = createAgentSession(
-    options(logins.claude, {
+    options(subscriptionGateways.claude, {
       spawn: (command) => {
         argv = command;
         return fakeProcess().proc;
@@ -125,33 +136,20 @@ test("a project's own settings cannot send Claude's login elsewhere or run a ski
   );
   await Promise.race([session.start().catch(() => {}), tick(20)]);
   expect(JSON.parse(argv[argv.indexOf('--settings') + 1] ?? '')).toMatchObject({
-    env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' },
     disableSkillShellExecution: true,
   });
+  expect(
+    agentLaunch(options(subscriptionGateways.claude)).env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
+  ).toBe('1');
   session.kill();
 });
 
 test('Gemini is never started with the flag that skips its own checks', () => {
-  const launch = agentLaunch(options(logins.gemini, { permissionMode: 'bypassPermissions' }));
+  const launch = agentLaunch(options(geminiLogin, { permissionMode: 'bypassPermissions' }));
   if (launch.kind !== 'acp') throw Error('Gemini runs over ACP');
   expect(launch.config.command.join(' ')).not.toContain('skip-permissions');
   expect(launch.config.permissionMode).toBe('bypassPermissions');
 });
-
-const url = 'https://kingdom.example/gateway/run';
-const onGateway =
-  (authentication: AgentGateway['authentication']) =>
-  ({ runtime }: { runtime: AgentRuntime }): AgentGateway => ({
-    runtime,
-    authentication,
-    gateway: { url, token: 'run' },
-  });
-const antigravityGateway = onGateway('subscription')(logins.gemini);
-const gateways = [
-  ...everyAgent.map(onGateway('api-key')),
-  ...[logins.claude, logins.codex].map(onGateway('subscription')),
-  antigravityGateway,
-];
 
 test.each(
   gateways,

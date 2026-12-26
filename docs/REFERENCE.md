@@ -41,7 +41,7 @@ Every transport implements the `HarnessSession` contract. Switching how a model 
 
 ```ts
 const session = createAgentSession({
-  // A proxy that holds the account, or a login: `{ runtime, accessToken }`, for one.
+  // A proxy that holds the account, or a Gemini login (`{ runtime: 'gemini', refreshToken }`).
   access: { runtime: 'claude', authentication: 'subscription', gateway: { url, token } },
   home, // a private 0700 directory for this agent alone; remove it afterwards
   cwd,
@@ -57,7 +57,7 @@ session.onEvent((event) => check(toolCallOf(event)));
 | --- | --- | --- | --- |
 | Runs | `claude` | `codex app-server` | `agy acp` |
 | On a proxy | `ANTHROPIC_BASE_URL`, with `CLAUDE_CODE_OAUTH_TOKEN` on a subscription or `ANTHROPIC_AUTH_TOKEN` on an API key | a model provider, `AGENT_GATEWAY_TOKEN` | on a subscription `CLOUD_CODE_URL` and `USER_INFO_OVERRIDE_URL`, with the proxy's token in its login file; `AGY_LLM_GATEWAY_*` on an API key |
-| On a login | `CLAUDE_CODE_OAUTH_TOKEN` | `.codex/auth.json` | `.gemini/antigravity-cli/…` |
+| On a login | proxy only | proxy only | `.gemini/antigravity-cli/…` |
 | `instructions` | system prompt file | before the first message | the CLI's system prompt |
 | Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file |
 | The account's own connectors | off | off | off |
@@ -195,7 +195,6 @@ Re-exported from `@inixiative/secret-scratch`: `SecretScratchPad`, `SECRET_MARKE
 
 - **`startSignIn('claude' | 'codex' | 'agy', options)`** (also exported from the package root): Spawns `claude setup-token`, `codex login` (with optional `deviceAuth: true`), or `agy login --no-browser` on a Bun pseudo-terminal in an isolated `profileDirectory` (for `agy`: an existing, owned, `0700` absolute directory with no prior login). Competing API-key and profile variables are stripped; printed tokens are masked from `onOutput` (and `agy` terminal output is never forwarded). Returns `{ url, userCode, sendCode(code), result, cancel() }`.
 - **`linkCodexLogin(codexHome, profileDirectory, extraConfigToml?)`:** Creates a private `0700` `CODEX_HOME`, writes `config.toml` with `cli_auth_credentials_store = "file"`, and atomically symlinks `profileDirectory/auth.json` so single-use refresh tokens update in place without exposing the user's `AGENTS.md` or MCP servers.
-- **`writeCodexLogin(codexHome, { idToken, accessToken, accountId })`:** Writes a ChatGPT `auth.json` without a refresh token into a private `CODEX_HOME`.
 - **`writeAntigravityLogin(home, refreshToken)`:** Writes an expired unified OAuth file plus its companion `-session` file under `home/.gemini/antigravity-cli/` so `agy` renews from the refresh token on first request when run with `HOME=home`.
 - **`renewAntigravityLogin(home, refreshToken, { env })`:** Has `agy` itself renew a stored login in an existing, owned, `0700` home that holds nothing else, and returns `{ accessToken, refreshToken, expiresIn }`, with `expiresIn` in seconds. It takes about two seconds and asks no model. Rejects with `LoginEndedError` when Google has ended the login, so only a new sign-in helps; after any other rejection, try again.
 - **`assertPrivateDirectory(dir)`:** Throws if `dir` is missing, not a directory, a symlink, not owned by the current user, or accessible to group/other users.
@@ -229,6 +228,6 @@ Every runtime export across all five entry points is listed below alongside the 
   - Pools, limits & routing: `SubscriptionPool`, `PoolExhaustedError`, `ContinuityError`, `probeLimits`, `probeClaudeLimits`, `probeCodexLimits`, `probeGeminiLimits`, `claudeRateLimitSnapshot`, `claudeUsageSnapshot`, `codexLimitSnapshot`, `museLimitSnapshot`, `geminiUsageSnapshot`, `mergeLimits`, `fullWindowsResetAt`, `limitUtilization`, `rankCandidates`, `assessCandidate`, `rankSubscriptionAccounts`, `repositoryIdentity`, `resolveOrdering`, `ROUTING_STRATEGIES`, `DEFAULT_STRATEGY`.
   - Sign-in & secret scratch: `startSignIn`, `SecretScratchPad`, `SecretScratchError`, `SECRET_MARKER`, `SECRET_SCRATCH_GUIDANCE`, `formatScratchRef`, `parseScratchRef`, `isPrivatePath`, `privatePathDenial`, `privatePathGate`.
 - **Subpath `@inixiative/agent-session/routing`:** `rankCandidates`, `assessCandidate`, `rankSubscriptionAccounts`, `repositoryIdentity`, `resolveOrdering`, `ROUTING_STRATEGIES`, `DEFAULT_STRATEGY`, plus routing types (`OrderBy`, `SortDir`, `RoutingField`, `OrderingTerm`, `RoutingStrategy`, `OrderingSpec`, `ResolvedOrdering`, `RepositoryRoute`, `SubscriptionCandidate`, `UnknownUtilizationPolicy`, `BillingMode`, `RoutingRequest`, `CandidateRequest`, `RankedCandidate`, `ExclusionReason`).
-- **Subpath `@inixiative/agent-session/sign-in`:** `startSignIn`, `linkCodexLogin`, `writeCodexLogin`, `writeAntigravityLogin`, `renewAntigravityLogin`, `LoginEndedError`, `assertPrivateDirectory`, plus `SignIn`, `SignInOptions`, `SignInProcess`, `SignInRuntime`, `SignInTokens`.
+- **Subpath `@inixiative/agent-session/sign-in`:** `startSignIn`, `linkCodexLogin`, `writeAntigravityLogin`, `renewAntigravityLogin`, `LoginEndedError`, `assertPrivateDirectory`, plus `SignIn`, `SignInOptions`, `SignInProcess`, `SignInRuntime`, `SignInTokens`.
 - **Subpath `@inixiative/agent-session/gateway`:** `gatewayEvents`, `decodeGateway`, `GatewayError`.
 - **Subpath `@inixiative/agent-session/muse-env`:** `MUSE_COMPETING_ENV`.
