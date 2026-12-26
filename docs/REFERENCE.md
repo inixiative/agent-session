@@ -144,7 +144,7 @@ All five decision hosts implement `PrimedSessions` (`decide`, `evict`, `limits`,
 
 - **Codex:** `CODEX_DECISION_DISABLED_FEATURES` and `CODEX_DECISION_THREAD_CONFIG` strip tools, plugins, web search, skills, and instruction surfaces. Always run on a private `CODEX_HOME` linked with `linkCodexLogin` so user `AGENTS.md` files never load. Threads reporting `instructionSources`, MCP startup, non-text items, or server requests trigger a `violation` and recycle the process.
 - **Claude:** Launches with `CLAUDE_TEXT_ONLY_ARGS`; tool activity fails the decision.
-- **Gemini (`GeminiPrimedSessions`):** Needs an `agy` that supports `session/fork` and reads the agent file again for each copy (checked on 1.6.4; a version that kept the first text would answer `NO INSTRUCTIONS`, which no caller can use). Refuses any `cwd` inside a git checkout, writes `.agents/agents/text-only.md` atomically without following symlinks, cancels inbound `session/request_permission` requests, and recycles the process with exponential backoff on tool calls or unexpected server requests.
+- **Gemini (`GeminiPrimedSessions`):** Needs an `agy` that supports `session/fork` and reads the agent file again for each copy (checked on 1.6.4). Refuses any `cwd` inside a git checkout, writes `.agents/agents/text-only.md` atomically without following symlinks, cancels inbound `session/request_permission` requests, and recycles the process with exponential backoff on tool calls or unexpected server requests.
 
 ## Subscription pools, routing, limits, and continuity
 

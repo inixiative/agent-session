@@ -40,6 +40,8 @@ interface AcpDoubleOptions {
   hangCreate?: (method: 'session/new' | 'session/fork') => boolean;
   closeCapability?: boolean;
   forkCapability?: boolean;
+  /** Sessions the server has dropped: copying one is refused. */
+  dropped?: Set<string>;
   omitConfigOptionsOnNew?: boolean;
   omitEffortOption?: boolean;
   omitConfigOptionsOnSet?: boolean;
@@ -151,7 +153,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
         case 'session/fork': {
           if (opts.hangCreate?.(m.method)) return;
           const copyOf = m.method === 'session/fork' ? String(p.sessionId ?? '') : undefined;
-          if (copyOf !== undefined && !currentModels.has(copyOf))
+          if (copyOf !== undefined && (!currentModels.has(copyOf) || opts.dropped?.has(copyOf)))
             return fail(-32002, `Session not found: ${copyOf}`);
           const finishNew = () => {
             const sid = `sess-${++sessionSeq}`;
@@ -650,6 +652,54 @@ describe('GeminiPrimedSessions', () => {
       expect(srv.promptedSessions).not.toContain(sessionId);
       expect(srv.closedSessions).not.toContain(sessionId);
     }
+  });
+
+  test('a prepared session the server drops costs the decisions on it, not the later ones', async () => {
+    const dropped = new Set<string>();
+    const srv = acpServer({ dropped });
+    const sessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      spawn: srv.spawn,
+    });
+    cleanup.push(() => sessions.close());
+    const spec = { key: 'k', instructions: 'i' };
+    await sessions.decide(spec, { input: 'a' });
+    dropped.add(srv.createdSessions[0]?.sessionId ?? '');
+    const refused = await Promise.allSettled([
+      sessions.decide(spec, { input: 'b' }),
+      sessions.decide(spec, { input: 'c' }),
+    ]);
+    for (const { status } of refused) expect(status).toBe('rejected');
+    expect((await sessions.decide(spec, { input: 'd' })).content).toBe('reply:d');
+    expect(srv.createdSessions.filter((session) => !session.copyOf)).toHaveLength(2);
+    expect(sessions.snapshot().generation).toBe(1);
+  });
+
+  test('every decision waiting on a preparation hears that it failed or that the sessions closed', async () => {
+    const spec = { key: 'k', instructions: 'i' };
+    const waiting = (options: AcpDoubleOptions) => {
+      const sessions = new GeminiPrimedSessions({
+        cwd: makeTempDir(),
+        model: 'gemini-4-hydrogen',
+        spawn: acpServer(options).spawn,
+      });
+      cleanup.push(() => sessions.close());
+      const decisions = ['a', 'b', 'c'].map((input) =>
+        sessions.decide(spec, { input }).catch((error) => error),
+      );
+      return { sessions, decisions };
+    };
+    const failing = waiting({ slowNewMs: 10, keepWrongModel: 'gemini-4-neon' });
+    const errors = await Promise.all(failing.decisions);
+    expect(errors.map(({ reason }) => reason)).toEqual(Array(3).fill('model-missing'));
+    expect(new Set(errors.map(({ admissionId }) => admissionId)).size).toBe(3);
+
+    const closing = waiting({ slowNewMs: 60 });
+    await tick(10);
+    await closing.sessions.close();
+    for (const error of await Promise.all(closing.decisions))
+      expect(error).toMatchObject({ dispatch: 'not-dispatched' });
   });
 
   test('a session that cannot be prepared fails its decisions, and the next one prepares again', async () => {
