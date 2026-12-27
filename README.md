@@ -312,7 +312,7 @@ if (tokens.refreshToken) writeAntigravityLogin('/var/run/agy-home', tokens.refre
 ```
 
 - **Reference-based secrets:** Re-exported from `@inixiative/secret-scratch`. The host (or an MCP tool the agent calls) writes secrets via `pad.env` or `pad.write`, or pipes them to a command's stdin via `pad.pipe`, so the agent never reads raw values.
-- **Headless sign-in:** `startSignIn('claude' | 'codex' | 'agy', options)` runs `claude setup-token`, `codex login` (with optional `deviceAuth: true`), or `agy login --no-browser` in an isolated directory while masking printed tokens from `onOutput`. `agy` requires an existing, absolute, owned `0700` directory that holds no Antigravity login yet. `writeAntigravityLogin` stages a stored Antigravity login for headless hosts.
+- **Headless sign-in:** `startSignIn('claude' | 'codex' | 'grok' | 'agy', options)` runs `claude setup-token`, `codex login` or `grok login` (with optional `deviceAuth: true`), or `agy login --no-browser` in an isolated directory while masking printed tokens from `onOutput`. `agy` requires an existing, absolute, owned `0700` directory that holds no Antigravity login yet. `writeAntigravityLogin` stages a stored Antigravity login for headless hosts.
 
 ## Package entry points
 

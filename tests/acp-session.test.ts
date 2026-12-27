@@ -1533,7 +1533,7 @@ describe('AcpSession', () => {
       const session = new AcpSession(config);
       sessions.push(session);
       await session.start();
-      expect(seenCmd).toEqual(['grok', 'agent', 'stdio', '--disable-web-search']);
+      expect(seenCmd).toEqual(['grok', '--disable-web-search', 'agent', 'stdio']);
       expect(seenEnv.GROK_HOME).toBe('/private/.grok');
       expect(seenEnv.GROK_DISABLE_AUTOUPDATER).toBe('1');
       expect(seenEnv.XAI_API_KEY).toBeUndefined();

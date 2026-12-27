@@ -83,7 +83,7 @@ interface Agent<Access extends AgentAccess> {
   readonly addresses: readonly string[];
   home(
     access: Access,
-    options: Pick<AgentOptions, 'home' | 'model'>,
+    options: Pick<AgentOptions, 'home' | 'model' | 'effort'>,
     webSearch: boolean,
   ): AgentHome;
   session(
@@ -249,17 +249,21 @@ ${tomlLines(codexGateway(access.gateway.url))}`,
   grok: {
     bin: 'grok',
     addresses: ['cli-chat-proxy.grok.com:443', 'auth.x.ai:443', 'api.x.ai:443'],
-    home: (access, { home, model }) => ({
+    home: (access, { home, model, effort }) => ({
       files: {
+        // why: the CLI picks its own models for titles and web search, and drops an effort its config does not list.
         '.grok/config.toml': `[models]
-default = ${JSON.stringify(model)}
-[model.${JSON.stringify(model)}]
+${tomlLines({ default: model, session_summary: model, web_search: model })}[model.${JSON.stringify(model)}]
 ${tomlLines({
   model,
   base_url: access.gateway.url,
   api_backend: 'responses',
   env_key: 'AGENT_GATEWAY_TOKEN',
-})}`,
+})}${
+  effort
+    ? `supports_reasoning_effort = true\nreasoning_efforts = [{ value = ${JSON.stringify(effort)}, default = true }]\n`
+    : ''
+}`,
       },
       env: {
         GROK_HOME: join(home, '.grok'),

@@ -320,11 +320,11 @@ test('Grok runs over ACP with an isolated GROK_HOME and gateway config.toml', ()
   const launch = agentLaunch(
     options(
       { runtime: 'grok', authentication: 'api-key', gateway },
-      { model: 'grok-4.7', env: { XAI_API_KEY: 'metered', GROK_HOME: '/other' } },
+      { model: 'grok-4.7', effort: 'low', env: { XAI_API_KEY: 'metered', GROK_HOME: '/other' } },
     ),
   );
   if (launch.kind !== 'acp') throw Error('Grok runs over ACP');
-  expect(launch.config.command).toEqual(['grok', 'agent', 'stdio', '--disable-web-search']);
+  expect(launch.config.command).toEqual(['grok', '--disable-web-search', 'agent', 'stdio']);
   expect(launch.env).toEqual({
     HOME: home,
     GROK_HOME: join(home, '.grok'),
@@ -336,13 +336,15 @@ test('Grok runs over ACP with an isolated GROK_HOME and gateway config.toml', ()
     AGENT_GATEWAY_TOKEN: gateway.token,
   });
   expect(Bun.TOML.parse(launch.files['.grok/config.toml'] ?? '')).toEqual({
-    models: { default: 'grok-4.7' },
+    models: { default: 'grok-4.7', session_summary: 'grok-4.7', web_search: 'grok-4.7' },
     model: {
       'grok-4.7': {
         model: 'grok-4.7',
         base_url: gateway.url,
         api_backend: 'responses',
         env_key: 'AGENT_GATEWAY_TOKEN',
+        supports_reasoning_effort: true,
+        reasoning_efforts: [{ value: 'low', default: true }],
       },
     },
   });

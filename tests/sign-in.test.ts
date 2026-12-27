@@ -123,6 +123,49 @@ describe('startSignIn', () => {
     expect(readFileSync(join(directory, 'config.toml'), 'utf8')).toContain('"file"');
   });
 
+  test('grok device sign-in: page, one-time code, and the login its CLI left in its own home', async () => {
+    const cli = fakeCli();
+    const signIn = startSignIn('grok', {
+      profileDirectory: directory,
+      env: { PATH: '/bin', XAI_API_KEY: 'other', GROK_HOME: '/other' },
+      deviceAuth: true,
+      spawn: cli.spawn,
+    });
+
+    const page = 'https://accounts.x.ai/oauth2/device?user_code=ABCD-EFGH';
+    cli.say(`Open this URL to sign in:\n${page}\n`);
+    cli.say('Confirm this code: ABCD-EFGH\n');
+
+    expect(await signIn.url).toBe(page);
+    expect(await signIn.userCode).toBe('ABCD-EFGH');
+    writeFileSync(
+      join(directory, 'auth.json'),
+      JSON.stringify({
+        'https://auth.x.ai::client': { key: 'a', refresh_token: 'r', email: 'a@example.com' },
+      }),
+    );
+    cli.end(0);
+    expect(await signIn.result).toEqual({
+      accessToken: 'a',
+      refreshToken: 'r',
+      accountEmail: 'a@example.com',
+    });
+    expect(cli.seen.argv).toEqual(['grok', 'login', '--device-auth']);
+    expect(cli.seen.env).toEqual({
+      PATH: '/bin',
+      GROK_HOME: directory,
+      GROK_DISABLE_AUTOUPDATER: '1',
+    });
+  });
+
+  test('grok: a sign-in that left no login fails', async () => {
+    const cli = fakeCli();
+    const signIn = startSignIn('grok', { profileDirectory: directory, spawn: cli.spawn });
+    writeFileSync(join(directory, 'auth.json'), '{}');
+    cli.end(0);
+    await expect(signIn.result).rejects.toThrow('left no Grok login');
+  });
+
   test('a CLI that fails rejects the page and the result', async () => {
     const cli = fakeCli();
     const signIn = startSignIn('claude', { profileDirectory: directory, spawn: cli.spawn });

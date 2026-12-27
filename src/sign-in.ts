@@ -1,6 +1,6 @@
 /**
  * A subscription sign-in with no terminal of the person's own: `claude setup-token` (Anthropic's
- * inference-only, one-year token) or `codex login` runs on a pseudo-terminal in a directory of its
+ * inference-only, one-year token), `codex login` or `grok login` runs on a pseudo-terminal in a directory of its
  * own, and so does `agy login`, whose login is read back from that directory. The machine's own
  * logins are never read or written, and a printed token never reaches `onOutput`.
  */
@@ -31,6 +31,8 @@ export interface SignInTokens {
   idToken?: string;
   /** Antigravity only: the seconds the access token has left. */
   expiresIn?: number;
+  /** Grok only: the account it signed in, which its tokens do not name. */
+  accountEmail?: string;
 }
 
 /** The provider no longer accepts the stored login: only a new sign-in helps. */
@@ -51,7 +53,7 @@ export interface SignInOptions {
   profileDirectory: string;
   /** The environment the CLI inherits; keys that would select another login or metered billing are dropped. */
   env?: Record<string, string | undefined>;
-  /** Codex only: a page and a one-time code, for a person on another machine than the CLI. */
+  /** Codex and Grok: a page and a one-time code, for a person on another machine than the CLI. */
   deviceAuth?: boolean;
   /** What the CLI prints, a line at a time, with any token masked. */
   onOutput?: (text: string) => void;
@@ -169,6 +171,20 @@ const fetchCodexLoginOrThrow = (profileDirectory: string): SignInTokens => {
   return { accessToken: access_token, refreshToken: refresh_token, idToken: id_token };
 };
 
+const fetchGrokLoginOrThrow = (profileDirectory: string): SignInTokens => {
+  const file = join(profileDirectory, 'auth.json');
+  // why: the CLI keys its one login by issuer and client, `https://auth.x.ai::<client id>`.
+  const [login] = existsSync(file)
+    ? Object.values<Record<string, string>>(JSON.parse(readFileSync(file, 'utf8')) ?? {})
+    : [];
+  if (!login?.key || !login.refresh_token) throw Error('grok login left no Grok login');
+  return {
+    accessToken: login.key,
+    refreshToken: login.refresh_token,
+    ...(login.email ? { accountEmail: login.email } : {}),
+  };
+};
+
 const ANTIGRAVITY_LOGIN_FILE = '.gemini/antigravity-cli/antigravity-oauth-token-unified';
 const antigravityLoginFilePath = (home: string) => join(home, ANTIGRAVITY_LOGIN_FILE);
 
@@ -271,7 +287,7 @@ export async function renewAntigravityLogin(
 function signInCommand(runtime: SignInRuntime, deviceAuth?: boolean) {
   if (runtime === 'agy') return ['agy', 'login', '--no-browser'];
   if (runtime === 'claude') return ['claude', 'setup-token'];
-  return ['codex', 'login', ...(deviceAuth ? ['--device-auth'] : [])];
+  return [runtime, 'login', ...(deviceAuth ? ['--device-auth'] : [])];
 }
 
 function fetchSignInEnvironmentOrThrow(runtime: SignInRuntime, options: SignInOptions) {
@@ -289,6 +305,7 @@ function fetchSignInEnvironmentOrThrow(runtime: SignInRuntime, options: SignInOp
   const env: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(source)) if (!COMPETING_ENV.test(key)) env[key] = value;
   env[PROFILE_VARIABLE[runtime]] = profileDirectory;
+  if (runtime === 'grok') env.GROK_DISABLE_AUTOUPDATER = '1';
   return env;
 }
 
@@ -375,6 +392,7 @@ export function startSignIn(runtime: SignInRuntime, options: SignInOptions): Sig
       return login;
     }
     if (runtime === 'codex') return fetchCodexLoginOrThrow(profileDirectory);
+    if (runtime === 'grok') return fetchGrokLoginOrThrow(profileDirectory);
     if (!token) throw Error(`${command} did not print a token`);
     return { accessToken: token };
   };
