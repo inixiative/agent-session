@@ -129,7 +129,16 @@ const gemini: Record<string, Reader> = {
   run_command: command('CommandLine'),
   read_file: read('Path'),
   write_file: write('Path', 'Content'),
-  edit_file: write('Path', 'Replacement'),
+  // One change is a `Target` and its `Replacement`; several in one file are a list of those.
+  edit_file: (input) => {
+    const edits = Array.isArray(input.Edits) && input.Edits.length ? input.Edits : [input];
+    const written = records(edits).flatMap(({ Replacement: it }) =>
+      typeof it === 'string' ? [it] : [],
+    );
+    return text(input.Path) && written.length === edits.length
+      ? { kind: 'write', files: [{ path: text(input.Path), text: written.join('\n') }] }
+      : unknown;
+  },
   search_web: web,
   ask_question: ask,
   // Watches a program left running, stops it, or types into it.
