@@ -25,12 +25,13 @@ const onGateway =
     authentication,
     gateway: { url, token: 'run' },
   });
-const runtimes: readonly AgentRuntime[] = ['claude', 'codex', 'gemini'];
+const runtimes: readonly AgentRuntime[] = ['claude', 'codex', 'gemini', 'grok'];
 const geminiLogin: AgentLogin = { runtime: 'gemini', refreshToken: 'gemini-refresh' };
 const subscriptionGateways = {
   claude: onGateway('subscription')('claude'),
   codex: onGateway('subscription')('codex'),
   gemini: onGateway('subscription')('gemini'),
+  grok: onGateway('subscription')('grok'),
 };
 const everyAccess: readonly AgentAccess[] = [...Object.values(subscriptionGateways), geminiLogin];
 const gateways = [...runtimes.map(onGateway('api-key')), ...Object.values(subscriptionGateways)];
@@ -64,6 +65,9 @@ test.each(
   const elsewhere = {
     CLAUDE_CODE_USE_BEDROCK: '1',
     OPENAI_BASE_URL: 'https://elsewhere.example',
+    XAI_API_KEY: 'xai-elsewhere',
+    GROK_MODELS_BASE_URL: 'https://elsewhere.example',
+    GROK_XAI_API_BASE_URL: 'https://elsewhere.example',
     AGY_LLM_GATEWAY_URL: 'https://elsewhere.example',
     XDG_CONFIG_HOME: '/someone-else',
   };
@@ -105,6 +109,7 @@ test('the web is off unless it is asked for', () => {
   expect(said(subscriptionGateways.claude)).toContain('"deny":["WebSearch","WebFetch"]');
   expect(said(subscriptionGateways.codex)).toContain('web_search = "disabled"');
   expect(said(subscriptionGateways.gemini)).not.toContain('search_web');
+  expect(said(subscriptionGateways.grok)).toContain('--disable-web-search');
   // A repository's own Codex settings outrank the ones in its home, and not these.
   const codex = agentLaunch(options(subscriptionGateways.codex));
   if (codex.kind !== 'codex-app-server') throw Error('Codex runs its app server');
@@ -113,6 +118,9 @@ test('the web is off unless it is asked for', () => {
   expect(said(subscriptionGateways.claude, { webSearch: true })).toContain('"deny":[]');
   expect(said(subscriptionGateways.codex, { webSearch: true })).toContain('web_search = "live"');
   expect(said(subscriptionGateways.gemini, { webSearch: true })).toContain('search_web');
+  expect(said(subscriptionGateways.grok, { webSearch: true })).not.toContain(
+    '--disable-web-search',
+  );
 });
 
 test("what the account's owner linked to it stays out of reach", () => {
@@ -305,4 +313,43 @@ test('Codex finds its proxy in its home too, where a text-only session reads it'
   });
   expect(JSON.stringify(files)).not.toContain(gateway.token);
   expect(env.AGENT_GATEWAY_TOKEN).toBe(gateway.token);
+});
+
+test('Grok runs over ACP with an isolated GROK_HOME and gateway config.toml', () => {
+  const gateway = { url: 'https://kingdom.example/run/v1', token: 'run-token' };
+  const launch = agentLaunch(
+    options(
+      { runtime: 'grok', authentication: 'api-key', gateway },
+      { model: 'grok-4.7', env: { XAI_API_KEY: 'metered', GROK_HOME: '/other' } },
+    ),
+  );
+  if (launch.kind !== 'acp') throw Error('Grok runs over ACP');
+  expect(launch.config.command).toEqual(['grok', 'agent', 'stdio', '--disable-web-search']);
+  expect(launch.env).toEqual({
+    HOME: home,
+    GROK_HOME: join(home, '.grok'),
+    AGENT_GATEWAY_TOKEN: gateway.token,
+  });
+  expect(launch.config.env).toMatchObject({
+    GROK_DISABLE_AUTOUPDATER: '1',
+    GROK_HOME: join(home, '.grok'),
+    AGENT_GATEWAY_TOKEN: gateway.token,
+  });
+  expect(Bun.TOML.parse(launch.files['.grok/config.toml'] ?? '')).toEqual({
+    models: { default: 'grok-4.7' },
+    model: {
+      'grok-4.7': {
+        model: 'grok-4.7',
+        base_url: gateway.url,
+        api_backend: 'responses',
+        env_key: 'AGENT_GATEWAY_TOKEN',
+      },
+    },
+  });
+  expect(agentAddresses({ runtime: 'grok' })).toEqual([
+    'cli-chat-proxy.grok.com:443',
+    'auth.x.ai:443',
+    'api.x.ai:443',
+  ]);
+  expect(JSON.stringify(launch.files)).not.toContain(gateway.token);
 });
