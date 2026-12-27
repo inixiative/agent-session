@@ -6,7 +6,7 @@
       "name": "@inixiative/agent-session",
       "dependencies": {
         "@inixiative/json-rules": "^4.17.0",
-        "@inixiative/secret-scratch": "^0.1.0",
+        "@inixiative/secret-scratch": "^0.1.2",
         "@muse-code/sdk": "1.5.5",
         "zod": "4.6.7",
       },
@@ -100,7 +100,7 @@
 
     "@inixiative/json-rules": ["@inixiative/json-rules@4.17.0", "", { "dependencies": { "@date-fns/tz": "^1.4.1", "@inixiative/field-map": "^0.4.1", "date-fns": "^4.4.0", "fastest-levenshtein": "^1.0.16", "re2js": "^2.11.0" }, "peerDependencies": { "@inixiative/globals": "^0.1.0", "@prisma/client": ">=6.0.0", "typescript": ">=6.0.0" }, "optionalPeers": ["@prisma/client", "typescript"] }, "sha512-7Cei4XcysZtczNB/COgUva8gyxmqZJFUWDyRWSALixfK+KYiVfUNWj7oXYVY5kDaytMlOjRpAVpNnF6WjVqHeg=="],
 
-    "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.0", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-JyFbAH+QNjuKWh0UTcYX5a9gm0X2k5u3JG9QSeWUf9Ght1b2HNB8Fi69T1BeAuYjBMLnxUvv2DkompVmUZZ/LQ=="],
+    "@inixiative/secret-scratch": ["@inixiative/secret-scratch@0.1.2", "", { "bin": { "secret-scratch": "dist/cli.js" } }, "sha512-4MHlXv4ezFkoCZ1hj2u6mDYbkoOwkfoTYgTDIwAANENTHaupBOZbxi7tJcnOk7ozXJo5Pb4pqjXVmN4+3Qrmqg=="],
 
     "@muse-code/sdk": ["@muse-code/sdk@1.5.5", "", { "dependencies": { "esbuild": "0.28.2" }, "peerDependencies": { "@types/node": ">=20" }, "optionalPeers": ["@types/node"], "bin": { "muse-code-plugin": "dist/plugin/cli.js" } }, "sha512-NLi5Cf3sI//yxVWNaxdulez5yGKJLEq0IN0rvJd8JPKZMuGMGK4i8SQg2V3/4j4UD4QODOcPbnJtuoK1CUdhGw=="],
 
