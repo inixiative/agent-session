@@ -15,6 +15,7 @@ import {
   findModelOption,
   forceKill,
   GEMINI_CLI_COMPETING_ENV,
+  GROK_COMPETING_ENV,
   isMissingModelError,
   isMissingSessionError,
   isStartupSignInError,
@@ -121,7 +122,7 @@ export interface AcpSessionConfig {
 type SharedLaunchOptions = Omit<AcpSessionConfig, 'command' | 'stripEnv'> & {
   /** CLI binary path or name. */
   bin?: string;
-  /** `'subscription'` (default) strips competing Google/Gemini API keys; `'api'` preserves them. */
+  /** `'subscription'` (default) strips competing API keys and gateway redirects; `'api'` preserves them. */
   billing?: 'subscription' | 'api';
   /** Additional workspace directories to grant the agent. */
   addDirs?: readonly string[];
@@ -148,6 +149,11 @@ export interface AgyAcpLaunchOptions extends SharedLaunchOptions {
 export interface GeminiCliAcpLaunchOptions extends SharedLaunchOptions {
   /** Pass `--skip-trust` to trust the workspace non-interactively. */
   skipTrust?: boolean;
+}
+
+export interface GrokAcpLaunchOptions extends Omit<SharedLaunchOptions, 'addDirs' | 'sandbox'> {
+  /** Allow Grok's built-in web search tool. Defaults to `true`; `false` passes `--disable-web-search`. */
+  webSearch?: boolean;
 }
 
 /** Build an `AcpSessionConfig` for Antigravity CLI (`agy acp --stdio`). */
@@ -223,6 +229,19 @@ export function geminiCliAcpLaunch(opts: GeminiCliAcpLaunchOptions = {}): AcpSes
     ...(permissionMode ? { permissionMode } : {}),
     ...(model ? { model } : {}),
     ...(billing === 'subscription' ? { stripEnv: GEMINI_CLI_COMPETING_ENV } : {}),
+  };
+}
+
+/** Build an `AcpSessionConfig` for Grok Build CLI (`grok agent stdio`). */
+export function grokAcpLaunch(opts: GrokAcpLaunchOptions = {}): AcpSessionConfig {
+  const { bin = 'grok', billing = 'subscription', webSearch = true, env, ...rest } = opts;
+  const command: string[] = [bin, 'agent', 'stdio'];
+  if (!webSearch) command.push('--disable-web-search');
+  return {
+    ...rest,
+    command,
+    env: { GROK_DISABLE_AUTOUPDATER: '1', ...env },
+    ...(billing === 'subscription' ? { stripEnv: GROK_COMPETING_ENV } : {}),
   };
 }
 

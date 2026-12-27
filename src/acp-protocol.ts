@@ -57,6 +57,17 @@ export const AGY_COMPETING_ENV: readonly string[] = Object.freeze([
   'USER_INFO_OVERRIDE_URL',
 ]);
 
+/**
+ * Inherited env vars that would override Grok Build login or redirect its gateway.
+ * Stripped by default in `grokAcpLaunch`.
+ */
+export const GROK_COMPETING_ENV: readonly string[] = Object.freeze([
+  'XAI_API_KEY',
+  'GROK_MODELS_BASE_URL',
+  'GROK_XAI_API_BASE_URL',
+  'GROK_MODELS_LIST_URL',
+]);
+
 export type AcpMcpServer =
   | {
       readonly type?: undefined;

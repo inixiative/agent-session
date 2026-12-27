@@ -1,11 +1,11 @@
 /**
  * One way to run a coding agent, whosever model it is. A caller says what the agent
- * runs on, a proxy or a login, and what it wants; what differs between Claude, Codex and Gemini is all in `AGENTS`.
+ * runs on, a proxy or a login, and what it wants; what differs between Claude, Codex, Gemini and Grok is all in `AGENTS`.
  */
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { AGY_COMPETING_ENV } from './acp-protocol';
-import { agyAcpLaunch } from './acp-session';
+import { agyAcpLaunch, grokAcpLaunch } from './acp-session';
 import type { ClaudeCodeSessionConfig } from './claude-code-session';
 import { codexPermissions } from './codex-session';
 import type { HarnessSession, HostPermissionMode, PipedSubprocess } from './harness-session';
@@ -21,7 +21,7 @@ import { createSession, type TransportConfigs } from './transports';
 
 /** A lent subscription login. Claude and Codex run through a proxy only. */
 export type AgentLogin = { readonly runtime: 'gemini'; readonly refreshToken: string };
-export type AgentRuntime = 'claude' | 'codex' | 'gemini';
+export type AgentRuntime = 'claude' | 'codex' | 'gemini' | 'grok';
 
 /**
  * A proxy that holds the account and makes the calls, as Kingdom's does. `token` signs the agent in
@@ -245,6 +245,31 @@ ${tomlLines(codexGateway(access.gateway.url))}`,
         },
       };
     },
+  },
+  grok: {
+    bin: 'grok',
+    addresses: ['cli-chat-proxy.grok.com:443', 'auth.x.ai:443', 'api.x.ai:443'],
+    home: (access, { home, model }) => ({
+      files: {
+        '.grok/config.toml': `[models]
+default = ${JSON.stringify(model)}
+[model.${JSON.stringify(model)}]
+${tomlLines({
+  model,
+  base_url: access.gateway.url,
+  api_backend: 'responses',
+  env_key: 'AGENT_GATEWAY_TOKEN',
+})}`,
+      },
+      env: {
+        GROK_HOME: join(home, '.grok'),
+        AGENT_GATEWAY_TOKEN: access.gateway.token,
+      },
+    }),
+    session: (_access, common, permissionMode, webSearch) => ({
+      kind: 'acp',
+      config: grokAcpLaunch({ ...common, permissionMode, webSearch }),
+    }),
   },
 };
 

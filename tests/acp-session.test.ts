@@ -1494,4 +1494,57 @@ describe('AcpSession', () => {
     expect(res.nativeOutcome).toBe('failed');
     expect(res.terminal).toEqual({ type: 'session/prompt', subtype: 'cancelled' });
   });
+
+  test('grokAcpLaunch preserves caller GROK_HOME while stripping documented gateway redirects', async () => {
+    const { grokAcpLaunch } = await import('../src/acp-session');
+    let seenCmd: readonly string[] = [];
+    let seenEnv: Record<string, string | undefined> = {};
+    const fake = fakeProcess((m: Record<string, unknown>, io) => {
+      if (m.method === 'initialize') {
+        io.emit({
+          jsonrpc: '2.0',
+          id: m.id,
+          result: { protocolVersion: 1, agentCapabilities: {} },
+        });
+      } else if (m.method === 'session/new') {
+        io.emit({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'grok-1' } });
+      }
+    });
+    const prev = {
+      XAI_API_KEY: process.env.XAI_API_KEY,
+      GROK_MODELS_BASE_URL: process.env.GROK_MODELS_BASE_URL,
+      GROK_XAI_API_BASE_URL: process.env.GROK_XAI_API_BASE_URL,
+      GROK_MODELS_LIST_URL: process.env.GROK_MODELS_LIST_URL,
+    };
+    process.env.XAI_API_KEY = 'leaked';
+    process.env.GROK_MODELS_BASE_URL = 'https://redirect.example';
+    process.env.GROK_XAI_API_BASE_URL = 'https://redirect.example';
+    process.env.GROK_MODELS_LIST_URL = 'https://redirect.example';
+    try {
+      const config = grokAcpLaunch({
+        webSearch: false,
+        env: { GROK_HOME: '/private/.grok' },
+        spawn: (cmd, opts) => {
+          seenCmd = cmd;
+          seenEnv = opts.env;
+          return fake.proc;
+        },
+      });
+      const session = new AcpSession(config);
+      sessions.push(session);
+      await session.start();
+      expect(seenCmd).toEqual(['grok', 'agent', 'stdio', '--disable-web-search']);
+      expect(seenEnv.GROK_HOME).toBe('/private/.grok');
+      expect(seenEnv.GROK_DISABLE_AUTOUPDATER).toBe('1');
+      expect(seenEnv.XAI_API_KEY).toBeUndefined();
+      expect(seenEnv.GROK_MODELS_BASE_URL).toBeUndefined();
+      expect(seenEnv.GROK_XAI_API_BASE_URL).toBeUndefined();
+      expect(seenEnv.GROK_MODELS_LIST_URL).toBeUndefined();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });

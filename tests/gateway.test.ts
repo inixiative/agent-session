@@ -50,18 +50,35 @@ test('Gemini separates visible text from metadata and accounts for the usage tra
   }
 });
 test('only one completed assistant answer is accepted', () => {
-  expect(decodeGateway('codex', 'm', [completed]).content).toBe('ok');
-  for (const frames of [
-    [completed, completed],
-    [{ ...completed, response: { ...completed.response, output: [answer, answer] } }],
-    [
-      {
-        ...completed,
-        response: { ...completed.response, output: [{ ...answer, status: 'incomplete' }] },
-      },
-    ],
-  ]) {
-    expect(() => decodeGateway('codex', 'm', frames)).toThrow();
+  for (const runtime of ['codex', 'grok'] as const) {
+    expect(decodeGateway(runtime, 'm', [completed]).content).toBe('ok');
+    expect(
+      decodeGateway(runtime, 'm', [
+        {
+          ...completed,
+          response: {
+            ...completed.response,
+            usage: {
+              input_tokens: 40,
+              output_tokens: 12,
+              input_tokens_details: { cached_tokens: 15 },
+            },
+          },
+        },
+      ]).tokens,
+    ).toEqual({ input: 25, output: 12, cacheRead: 15 });
+    for (const frames of [
+      [completed, completed],
+      [{ ...completed, response: { ...completed.response, output: [answer, answer] } }],
+      [
+        {
+          ...completed,
+          response: { ...completed.response, output: [{ ...answer, status: 'incomplete' }] },
+        },
+      ],
+    ]) {
+      expect(() => decodeGateway(runtime, 'm', frames)).toThrow();
+    }
   }
 });
 test('incomplete event frames are not valid completions', () => {

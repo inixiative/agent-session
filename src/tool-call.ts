@@ -142,8 +142,8 @@ const gemini: Record<string, Reader> = {
   update_steps: internal,
 };
 
-// why: Claude, Codex and Gemini share no tool name, so the name alone says whose it is. Muse's are
-// not here.
+// why: Claude, Codex and Gemini share no tool name, so the name alone says whose it is. Muse's and
+// Grok's are not here (unrecorded tools read as `unknown`).
 const readers = new Map(Object.entries({ ...claude, ...codex, ...gemini }));
 
 /** The call a `tool_use` event carries; undefined for any other event. */

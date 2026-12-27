@@ -83,13 +83,17 @@ const geminiChunk = z.object({
   error: z.never().optional(),
 });
 
-export function decodeGateway(runtime: 'codex' | 'gemini', model: string, frames: unknown[]) {
+export function decodeGateway(
+  runtime: 'codex' | 'grok' | 'gemini',
+  model: string,
+  frames: unknown[],
+) {
   let content = '',
     verified = false,
     finished = false;
   let tokens: { input: number; output: number; cacheRead: number } | undefined;
   for (const raw of frames) {
-    if (runtime === 'codex') {
+    if (runtime === 'codex' || runtime === 'grok') {
       const { type, response } = responseEvent.parse(raw);
       if (finished || type === 'error' || type === 'response.failed')
         throw new GatewayError('invalid-stream');

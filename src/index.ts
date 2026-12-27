@@ -26,6 +26,7 @@ export {
   type AcpServerCapabilities,
   AGY_COMPETING_ENV,
   GEMINI_CLI_COMPETING_ENV,
+  GROK_COMPETING_ENV,
 } from './acp-protocol';
 export {
   AcpSession,
@@ -34,7 +35,9 @@ export {
   type AgyAcpLaunchOptions,
   agyAcpLaunch,
   type GeminiCliAcpLaunchOptions,
+  type GrokAcpLaunchOptions,
   geminiCliAcpLaunch,
+  grokAcpLaunch,
 } from './acp-session';
 // One way to run a coding agent, whosever model it is.
 export {
