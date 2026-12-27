@@ -944,7 +944,8 @@ export class AcpSession implements HarnessSession {
 
   private _onPromptResolved(turn: QueuedTurn, seq: number, raw: unknown): void {
     const response = object(raw) ?? {};
-    const promptTokens = acpTokens(response.usage);
+    // why: Grok puts its count under `_meta`
+    const promptTokens = acpTokens(response.usage ?? object(response._meta)?.usage);
     turn.accumulatedTokens = addSessionTokens(turn.accumulatedTokens, promptTokens);
     if (seq >= turn.latestSettledSeq) {
       turn.latestSettledSeq = seq;
