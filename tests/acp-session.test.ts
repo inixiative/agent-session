@@ -1355,6 +1355,29 @@ describe('AcpSession', () => {
     expect(res.tokens).toMatchObject({ input: 50, output: 30 });
   });
 
+  test('a turn counts the usage Grok reports under _meta', async () => {
+    const usage = {
+      inputTokens: 50,
+      outputTokens: 30,
+      totalTokens: 80,
+      cachedReadTokens: 20,
+      reasoningTokens: 10,
+    };
+    const results: Record<string, unknown> = {
+      initialize: { protocolVersion: 1, agentCapabilities: {} },
+      'session/new': { sessionId: 'grok-usage' },
+      'session/prompt': { stopReason: 'end_turn', _meta: { usage } },
+    };
+    const fake = fakeProcess((m: Record<string, unknown>, io) => {
+      const result = results[String(m.method)];
+      if (result) io.emit({ jsonrpc: '2.0', id: m.id, result });
+    });
+    const session = track({ spawn: () => fake.proc });
+    await session.start();
+    const { tokens } = await session.send('go');
+    expect(tokens).toMatchObject({ input: 30, cacheRead: 20, output: 30, thinking: 10 });
+  });
+
   test('prompt-steer settles cleanly when steer prompt resolves before original prompt, and surfaces steer RPC errors', async () => {
     const prompts: Array<{ id: unknown; text: string }> = [];
     const fake = fakeProcess((m: Record<string, unknown>, io) => {

@@ -387,7 +387,10 @@ export function acpTokens(value: unknown): SessionTokens | undefined {
   if (inputTokens === undefined || outputTokens === undefined) return undefined;
   const cacheRead = tokenCount(usage.cachedReadTokens) ?? tokenCount(usage.cacheReadTokens);
   const cacheWrite = tokenCount(usage.cachedWriteTokens) ?? tokenCount(usage.cacheWriteTokens);
-  const thinking = tokenCount(usage.thoughtTokens) ?? tokenCount(usage.thinkingTokens);
+  const thinking =
+    tokenCount(usage.thoughtTokens) ??
+    tokenCount(usage.thinkingTokens) ??
+    tokenCount(usage.reasoningTokens);
   const totalTokens = tokenCount(usage.totalTokens);
 
   // If cached counts are included inside inputTokens (e.g. totalTokens == inputTokens + outputTokens [+ thinking]),
