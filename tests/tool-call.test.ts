@@ -25,6 +25,23 @@ test('one command, one read and one write read the same from every agent', () =>
   ).toEqual(write);
 });
 
+test('a Gemini edit shows everything it writes, one change or several', () => {
+  const Path = '/work/a.ts';
+  const wrote = (text: string) => ({ kind: 'write' as const, files: [{ path: Path, text }] });
+  const edit = (Replacement: string) => ({ Target: 'x', Replacement });
+  expect(call('edit_file', { Path, ...edit('one') })).toEqual(wrote('one'));
+  expect(call('edit_file', { Path, Edits: [], ...edit('one') })).toEqual(wrote('one'));
+  expect(call('edit_file', { Path, Edits: [edit('one'), edit('')] })).toEqual(wrote('one\n'));
+  expect(call('edit_file', { Path, Edits: [edit('one'), edit('two')] })).toEqual(wrote('one\ntwo'));
+});
+
+test('a Gemini edit with a change nobody can read is unknown', () => {
+  const edit = { Target: 'x', Replacement: 'one' };
+  for (const Edits of [[edit, { Target: 'y' }], [edit, 'two'], '[{}]', []])
+    expect(call('edit_file', { Path: '/work/a.ts', Edits })).toEqual({ kind: 'unknown' });
+  expect(call('edit_file', { Edits: [edit] })).toEqual({ kind: 'unknown' });
+});
+
 test("each agent's web search, and Claude's page fetch, are the web", () => {
   for (const name of ['WebSearch', 'WebFetch', 'web_search', 'search_web'])
     expect(call(name)).toEqual({ kind: 'web' });
