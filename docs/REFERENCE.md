@@ -56,10 +56,10 @@ session.onEvent((event) => check(toolCallOf(event)));
 | | Claude | Codex | Gemini | Grok |
 | --- | --- | --- | --- | --- |
 | Runs | `claude` | `codex app-server` | `agy acp` | `grok agent stdio` |
-| On a proxy | `ANTHROPIC_BASE_URL`, with `CLAUDE_CODE_OAUTH_TOKEN` on a subscription or `ANTHROPIC_AUTH_TOKEN` on an API key | a model provider, `AGENT_GATEWAY_TOKEN` | on a subscription `CLOUD_CODE_URL` and `USER_INFO_OVERRIDE_URL`, with the proxy's token in its login file; `AGY_LLM_GATEWAY_*` on an API key | `.grok/config.toml` model entry (`api_backend = "responses"`), `AGENT_GATEWAY_TOKEN` |
+| On a proxy | `ANTHROPIC_BASE_URL`, with `CLAUDE_CODE_OAUTH_TOKEN` on a subscription or `ANTHROPIC_AUTH_TOKEN` on an API key | a model provider, `AGENT_GATEWAY_TOKEN` | on a subscription `CLOUD_CODE_URL` and `USER_INFO_OVERRIDE_URL`, with the proxy's token in its login file; `AGY_LLM_GATEWAY_*` on an API key | `.grok/config.toml` model entry (`api_backend = "responses"`, the run's effort, and the same model for session titles and web search), `AGENT_GATEWAY_TOKEN` |
 | On a login | proxy only | proxy only | `.gemini/antigravity-cli/…` | proxy only |
 | `instructions` | system prompt file | before the first message | the CLI's system prompt | before the first message |
-| Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file | `--disable-web-search` |
+| Web search off | denied in its `--settings` | `web_search = "disabled"` | left out of its agent file | `grok --disable-web-search agent stdio` |
 | The account's own connectors | off | off | off | proxy only |
 | `agentAddresses` on a login | `api.anthropic.com` | `chatgpt.com` | `daily-cloudcode-pa.googleapis.com`, `oauth2.googleapis.com` | `cli-chat-proxy.grok.com`, `auth.x.ai`, `api.x.ai` |
 
@@ -193,7 +193,7 @@ Re-exported from `@inixiative/secret-scratch`: `SecretScratchPad`, `SECRET_MARKE
 
 ## Headless sign-in and credential staging (`@inixiative/agent-session/sign-in`)
 
-- **`startSignIn('claude' | 'codex' | 'agy', options)`** (also exported from the package root): Spawns `claude setup-token`, `codex login` (with optional `deviceAuth: true`), or `agy login --no-browser` on a Bun pseudo-terminal in an isolated `profileDirectory` (for `agy`: an existing, owned, `0700` absolute directory with no prior login). Competing API-key and profile variables are stripped; printed tokens are masked from `onOutput` (and `agy` terminal output is never forwarded). Returns `{ url, userCode, sendCode(code), result, cancel() }`.
+- **`startSignIn('claude' | 'codex' | 'grok' | 'agy', options)`** (also exported from the package root): Spawns `claude setup-token`, `codex login` or `grok login` (with optional `deviceAuth: true`), or `agy login --no-browser` on a Bun pseudo-terminal in an isolated `profileDirectory` (for `agy`: an existing, owned, `0700` absolute directory with no prior login). Competing API-key and profile variables are stripped; printed tokens are masked from `onOutput` (and `agy` terminal output is never forwarded). Returns `{ url, userCode, sendCode(code), result, cancel() }`.
 - **`linkCodexLogin(codexHome, profileDirectory, extraConfigToml?)`:** Creates a private `0700` `CODEX_HOME`, writes `config.toml` with `cli_auth_credentials_store = "file"`, and atomically symlinks `profileDirectory/auth.json` so single-use refresh tokens update in place without exposing the user's `AGENTS.md` or MCP servers.
 - **`writeAntigravityLogin(home, refreshToken)`:** Writes an expired unified OAuth file plus its companion `-session` file under `home/.gemini/antigravity-cli/` so `agy` renews from the refresh token on first request when run with `HOME=home`.
 - **`renewAntigravityLogin(home, refreshToken, { env })`:** Has `agy` itself renew a stored login in an existing, owned, `0700` home that holds nothing else, and returns `{ accessToken, refreshToken, expiresIn }`, with `expiresIn` in seconds. It takes about two seconds and asks no model. Rejects with `LoginEndedError` when Google has ended the login, so only a new sign-in helps; after any other rejection, try again.

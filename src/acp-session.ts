@@ -235,8 +235,8 @@ export function geminiCliAcpLaunch(opts: GeminiCliAcpLaunchOptions = {}): AcpSes
 /** Build an `AcpSessionConfig` for Grok Build CLI (`grok agent stdio`). */
 export function grokAcpLaunch(opts: GrokAcpLaunchOptions = {}): AcpSessionConfig {
   const { bin = 'grok', billing = 'subscription', webSearch = true, env, ...rest } = opts;
-  const command: string[] = [bin, 'agent', 'stdio'];
-  if (!webSearch) command.push('--disable-web-search');
+  // why: the flag is the top command's; after `agent stdio` the CLI refuses to start.
+  const command = [bin, ...(webSearch ? [] : ['--disable-web-search']), 'agent', 'stdio'];
   return {
     ...rest,
     command,
