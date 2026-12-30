@@ -59,6 +59,7 @@ import {
   type PrimedSessions,
   type PrimedSnapshot,
   type PrimeSpec,
+  refuseBefore,
 } from './primed';
 import { buildStrippedEnv } from './process-env';
 import { startsNewMessage } from './starts-new-message';
@@ -286,6 +287,8 @@ export class ClaudeSubagentSessions implements PrimedSessions {
       return Promise.reject(
         new DecisionError('Invalid decision request', 'admission', 'not-dispatched', true),
       );
+    const refused = refuseBefore(request);
+    if (refused) return Promise.reject(refused);
     if (request.signal?.aborted)
       return Promise.reject(
         new DecisionError('Decision aborted before dispatch', 'aborted', 'not-dispatched', true),

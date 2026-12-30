@@ -42,9 +42,31 @@ export interface DecisionAdmission {
   readonly threadId?: string;
 }
 
+/** One settled `before` turn of a decision. */
+export interface DecisionBeforeTurn {
+  /** Its position in `DecisionRequest.before`. */
+  readonly index: number;
+  /** The model's reply. */
+  readonly content: string;
+  /** This turn's own usage. */
+  readonly tokens?: SessionTokens;
+}
+
 export interface DecisionRequest {
   /** The per-cycle input, run on top of the primed state. */
   readonly input: string;
+  /**
+   * User messages sent in order, each its own turn, on the decision's session before `input`
+   * (GeminiPrimedSessions). Every other host refuses a non-empty list unsent (`violation`,
+   * `not-dispatched`).
+   */
+  readonly before?: readonly string[];
+  /**
+   * Called as each `before` turn settles, before the next message is sent. A throw (or rejected
+   * promise) ends the decision there and reaches the caller as thrown, not as a DecisionError.
+   */
+  readonly onBeforeTurn?: (turn: DecisionBeforeTurn) => void | Promise<void>;
+  /** Bounds the whole decision, `before` turns included. */
   readonly timeoutMs?: number;
   /** Required registration before the native write; a rejection means nothing was dispatched. */
   readonly onAdmission?: (admission: DecisionAdmission) => void | Promise<void>;
@@ -71,7 +93,10 @@ export interface DecisionResult {
   readonly key: string;
   readonly admissionId: string;
   readonly content: string;
+  /** The `input` turn's own usage, never a sum with `beforeTokens`. */
   readonly tokens?: SessionTokens;
+  /** Each `before` turn's own usage, in order. Present only when `before` was non-empty. */
+  readonly beforeTokens?: readonly (SessionTokens | undefined)[];
   /** Model the runtime reported serving the session. */
   readonly model?: string;
   readonly threadId?: string;
@@ -90,6 +115,7 @@ export interface DecisionResult {
     readonly waitMs: number;
     readonly primeMs: number;
     readonly branchMs: number;
+    /** From the first message sent to the final answer, `before` turns included. */
     readonly turnMs: number;
   };
 }
@@ -129,6 +155,17 @@ export class DecisionError extends Error {
   }
   /** A second branch was started for this decision before it failed; both were stopped. */
   hedged?: boolean;
+}
+
+/** The refusal a host without `before` turns owes a request that has them, so none is dropped unseen. */
+export function refuseBefore(request: DecisionRequest): DecisionError | undefined {
+  if (!request.before?.length) return undefined;
+  return new DecisionError(
+    'This host does not support `before` turns',
+    'violation',
+    'not-dispatched',
+    true,
+  );
 }
 
 export type PrimedEvent =

@@ -199,6 +199,7 @@ export {
 // Primed decision sessions: one live, warm session per middleware role.
 export {
   type DecisionAdmission,
+  type DecisionBeforeTurn,
   DecisionError,
   type DecisionFailure,
   type DecisionRequest,

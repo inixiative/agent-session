@@ -394,6 +394,24 @@ const until = async (cond: () => boolean, ms = 3_000) => {
 
 describe('ClaudeInSessionDecisions', () => {
   afterEach(() => {});
+  test('refuses `before` turns unsent, and treats an empty list as none', async () => {
+    const { cli, host } = await setup();
+    host.prestart('t', [{ spec: spec('a'), standby: 'S' }]);
+    await until(() => host.holding().held === 1);
+    const members = () => cli.hookOutputs.filter((h) => h.type === 'foundry-warden').length;
+    const before = members();
+    const error = await host
+      .decide(spec('a'), { input: 'q', standby: 'S', before: ['a'] })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DecisionError);
+    expect(error).toMatchObject({ reason: 'violation', dispatch: 'not-dispatched', settled: true });
+    await tick(20);
+    expect(members()).toBe(before);
+    expect(host.holding().held).toBe(1);
+    const served = await host.decide(spec('a'), { input: 'q', standby: 'S', before: [] });
+    expect(served.content).toBe('ANS:q');
+  });
+
   test('launch carries generic agents, the SDK server and per-task stop', async () => {
     const { cli } = await setup();
     expect(Object.keys(cli.agents[0]!)).toEqual([

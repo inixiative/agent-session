@@ -8,6 +8,7 @@
 // `session/prompt` -> `session/close`) inside one warm Antigravity ACP server.
 // The fork copies a prepared session: one per model and effort, already
 // configured and never asked anything, so a copy carries no history.
+// A decision's `before` messages are earlier `session/prompt` turns on that same copy.
 // Eliminates per-call CLI process boot and strips unused built-in tool
 // declarations via a private `text-only` agent (`tools: []`) and
 // `--include-default-customizations=false`.
@@ -397,6 +398,8 @@ export class GeminiPrimedSessions implements PrimedSessions {
     let sessionId: string | undefined;
     let live: LiveProcess | undefined;
     let dispatched = false;
+    const beforeTokens: (SessionTokens | undefined)[] = [];
+    let callerThrew = false;
 
     try {
       if (this._closed) throw this._closedError(admissionId);
@@ -458,37 +461,40 @@ export class GeminiPrimedSessions implements PrimedSessions {
         }
       }
 
-      if (this._closed) throw this._closedError(admissionId);
-
-      if (request.signal?.aborted) {
-        throw new DecisionError(
-          'Decision aborted before dispatch',
-          'aborted',
-          'not-dispatched',
-          true,
+      const liveProcess = live;
+      const threadId = sessionId;
+      const runTurn = (input: string) => {
+        if (this._closed) throw this._closedError(admissionId);
+        return this._runPrompt(
+          liveProcess,
+          spec.key,
+          threadId,
+          input,
+          this._remainingMsOrThrow(
+            deadline,
+            'Decision timed out before prompt dispatch',
+            admissionId,
+          ),
+          request.signal,
           admissionId,
+          () => {
+            dispatched = true;
+          },
         );
-      }
-
-      const remainingForPrompt = this._remainingMsOrThrow(
-        deadline,
-        'Decision timed out before prompt dispatch',
-        admissionId,
-      );
+      };
 
       const turnT0 = Date.now();
-      const { content, tokens } = await this._runPrompt(
-        live,
-        spec.key,
-        sessionId,
-        request.input,
-        remainingForPrompt,
-        request.signal,
-        admissionId,
-        () => {
-          dispatched = true;
-        },
-      );
+      for (const [index, message] of [...(request.before ?? [])].entries()) {
+        const turn = await runTurn(message);
+        beforeTokens.push(turn.tokens);
+        try {
+          await request.onBeforeTurn?.({ index, content: turn.content, tokens: turn.tokens });
+        } catch (error) {
+          callerThrew = true;
+          throw error;
+        }
+      }
+      const { content, tokens } = await runTurn(request.input);
       const turnMs = Date.now() - turnT0;
 
       if (!this._closed) this._recordKey(spec, verifiedModel);
@@ -511,13 +517,26 @@ export class GeminiPrimedSessions implements PrimedSessions {
         admissionId,
         content,
         tokens,
+        ...(beforeTokens.length ? { beforeTokens } : {}),
         model: verifiedModel,
         threadId: sessionId,
         prime: primeState,
         timing: { waitMs, primeMs, branchMs, turnMs },
       };
     } catch (error) {
-      throw this._classifyError(error, admissionId, dispatched, model);
+      if (callerThrew) throw error;
+      const failure = this._classifyError(error, admissionId, dispatched, model);
+      // why: a turn refused unsent still follows `before` turns the model already answered.
+      if (beforeTokens.length && failure.dispatch === 'not-dispatched')
+        throw new DecisionError(
+          failure.message,
+          failure.reason,
+          'attempted',
+          failure.settled,
+          admissionId,
+          { cause: failure.cause },
+        );
+      throw failure;
     } finally {
       if (live && sessionId) {
         live.activeTurns.delete(sessionId);
