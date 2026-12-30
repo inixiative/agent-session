@@ -287,7 +287,7 @@ export class ClaudeSubagentSessions implements PrimedSessions {
       return Promise.reject(
         new DecisionError('Invalid decision request', 'admission', 'not-dispatched', true),
       );
-    const refused = refuseBefore('ClaudeSubagentSessions', request);
+    const refused = refuseBefore(request);
     if (refused) return Promise.reject(refused);
     if (request.signal?.aborted)
       return Promise.reject(

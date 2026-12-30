@@ -399,7 +399,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
     let live: LiveProcess | undefined;
     let dispatched = false;
     const beforeTokens: (SessionTokens | undefined)[] = [];
-    let callerThrew: { readonly error: unknown } | undefined;
+    let callerThrew = false;
 
     try {
       if (this._closed) throw this._closedError(admissionId);
@@ -484,13 +484,13 @@ export class GeminiPrimedSessions implements PrimedSessions {
       };
 
       const turnT0 = Date.now();
-      for (const [index, message] of (request.before ?? []).entries()) {
+      for (const [index, message] of [...(request.before ?? [])].entries()) {
         const turn = await runTurn(message);
         beforeTokens.push(turn.tokens);
         try {
-          request.onBeforeTurn?.({ index, content: turn.content, tokens: turn.tokens });
+          await request.onBeforeTurn?.({ index, content: turn.content, tokens: turn.tokens });
         } catch (error) {
-          callerThrew = { error };
+          callerThrew = true;
           throw error;
         }
       }
@@ -524,7 +524,7 @@ export class GeminiPrimedSessions implements PrimedSessions {
         timing: { waitMs, primeMs, branchMs, turnMs },
       };
     } catch (error) {
-      if (callerThrew) throw callerThrew.error;
+      if (callerThrew) throw error;
       const failure = this._classifyError(error, admissionId, dispatched, model);
       // why: a turn refused unsent still follows `before` turns the model already answered.
       if (beforeTokens.length && failure.dispatch === 'not-dispatched')

@@ -62,10 +62,10 @@ export interface DecisionRequest {
    */
   readonly before?: readonly string[];
   /**
-   * Called synchronously as each `before` turn settles, before the next message is sent. A throw
-   * ends the decision there and reaches the caller as thrown, not as a DecisionError.
+   * Called as each `before` turn settles, before the next message is sent. A throw (or rejected
+   * promise) ends the decision there and reaches the caller as thrown, not as a DecisionError.
    */
-  readonly onBeforeTurn?: (turn: DecisionBeforeTurn) => void;
+  readonly onBeforeTurn?: (turn: DecisionBeforeTurn) => void | Promise<void>;
   /** Bounds the whole decision, `before` turns included. */
   readonly timeoutMs?: number;
   /** Required registration before the native write; a rejection means nothing was dispatched. */
@@ -158,10 +158,10 @@ export class DecisionError extends Error {
 }
 
 /** The refusal a host without `before` turns owes a request that has them, so none is dropped unseen. */
-export function refuseBefore(host: string, request: DecisionRequest): DecisionError | undefined {
+export function refuseBefore(request: DecisionRequest): DecisionError | undefined {
   if (!request.before?.length) return undefined;
   return new DecisionError(
-    `${host} does not support \`before\` turns`,
+    'This host does not support `before` turns',
     'violation',
     'not-dispatched',
     true,

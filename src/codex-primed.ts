@@ -433,7 +433,7 @@ export class CodexPrimedSessions implements PrimedSessions {
       return Promise.reject(
         new DecisionError('Invalid decision request', 'admission', 'not-dispatched', true),
       );
-    const refused = refuseBefore('CodexPrimedSessions', request);
+    const refused = refuseBefore(request);
     if (refused) return Promise.reject(refused);
     const started = Date.now(),
       deadline = started + (request.timeoutMs ?? this._config.timeoutMs);

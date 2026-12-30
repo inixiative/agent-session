@@ -848,7 +848,7 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       return Promise.reject(
         new DecisionError('Invalid decision request', 'admission', 'not-dispatched', true),
       );
-    const refused = refuseBefore('ClaudeInSessionDecisions', request);
+    const refused = refuseBefore(request);
     if (refused) return Promise.reject(refused);
     if (request.signal?.aborted)
       return Promise.reject(

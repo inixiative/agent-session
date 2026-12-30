@@ -1326,7 +1326,9 @@ describe('GeminiPrimedSessions before turns', () => {
     const result = await sessions.decide(spec, {
       input: 'only',
       before,
-      onBeforeTurn: (turn) => seen.push(turn),
+      onBeforeTurn: (turn) => {
+        seen.push(turn);
+      },
     });
     expect(result.content).toBe('reply:only');
     expect('beforeTokens' in result).toBe(false);
@@ -1338,10 +1340,15 @@ describe('GeminiPrimedSessions before turns', () => {
     const opened = open({ inputTokens: (call) => call * 1000 });
     const { srv, sessions } = opened;
     const seen: Array<DecisionBeforeTurn & { sent: number }> = [];
+    const before = ['a', 'b', 'c'];
     const result = await sessions.decide(spec, {
-      before: ['a', 'b', 'c'],
+      before,
       input: 'final',
-      onBeforeTurn: (turn) => seen.push({ ...turn, sent: srv.promptedTexts.length }),
+      onBeforeTurn: (turn) => {
+        seen.push({ ...turn, sent: srv.promptedTexts.length });
+        // Mutating the caller's array mid-flight must not add turns.
+        if (turn.index === 0) before.push('injected');
+      },
     });
 
     expect(srv.promptedTexts).toEqual(['a', 'b', 'c', 'final']);
@@ -1364,19 +1371,24 @@ describe('GeminiPrimedSessions before turns', () => {
 
   test('a throwing onBeforeTurn sends nothing more, closes the session and rejects with that very error', async () => {
     class IncompleteError extends Error {}
-    for (const thrown of [
-      new IncompleteError('rate limit 429'),
-      new DecisionError('caller', 'busy', 'not-dispatched', true),
-    ]) {
+    for (const [thrown, isAsync] of [
+      [new IncompleteError('rate limit 429'), false],
+      [new DecisionError('caller', 'busy', 'not-dispatched', true), false],
+      [new IncompleteError('async reject'), true],
+    ] as const) {
       const opened = open();
       const { srv, sessions } = opened;
       const error = await sessions
         .decide(spec, {
           before: ['a', 'b'],
           input: 'final',
-          onBeforeTurn: () => {
-            throw thrown;
-          },
+          onBeforeTurn: isAsync
+            ? async () => {
+                throw thrown;
+              }
+            : () => {
+                throw thrown;
+              },
         })
         .catch((e: unknown) => e);
       expect(error).toBe(thrown);
