@@ -59,6 +59,7 @@ import {
   type PrimedSessions,
   type PrimedSnapshot,
   type PrimeSpec,
+  refuseBefore,
 } from './primed';
 import { startsNewMessage } from './starts-new-message';
 
@@ -847,6 +848,8 @@ export class ClaudeInSessionDecisions implements PrimedSessions, ClaudeSessionEx
       return Promise.reject(
         new DecisionError('Invalid decision request', 'admission', 'not-dispatched', true),
       );
+    const refused = refuseBefore('ClaudeInSessionDecisions', request);
+    if (refused) return Promise.reject(refused);
     if (request.signal?.aborted)
       return Promise.reject(
         new DecisionError('Decision aborted before dispatch', 'aborted', 'not-dispatched', true),

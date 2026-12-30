@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DecisionError, GeminiPrimedSessions, nativeModelMissing, type PrimedEvent } from '../src';
+import {
+  type DecisionBeforeTurn,
+  DecisionError,
+  GeminiPrimedSessions,
+  nativeModelMissing,
+  type PrimedEvent,
+} from '../src';
 import { fakeProcess, tick } from './helpers/fake-process';
 
 const cleanup: Array<() => Promise<void> | void> = [];
@@ -54,6 +60,8 @@ interface AcpDoubleOptions {
   effortOptions?: string[];
   authErrorOnInit?: boolean;
   behavior?: (input: string, callIndex: number) => PromptBehavior;
+  /** `inputTokens` an answered prompt reports. Default 1200. */
+  inputTokens?: (callIndex: number) => number;
 }
 
 function acpServer(opts: AcpDoubleOptions = {}) {
@@ -67,6 +75,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
     agentFileContent?: string;
   }> = [];
   const promptedSessions: string[] = [];
+  const promptedTexts: string[] = [];
   const configCalls: string[] = [];
   const closedSessions: string[] = [];
   const cancelledSessions: string[] = [];
@@ -254,6 +263,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
           const text = promptArr[0]?.text ?? '';
           const idx = ++promptSeq;
           promptedSessions.push(sid);
+          promptedTexts.push(text);
           const behavior = opts.behavior?.(text, idx) ?? 'answer';
 
           if (behavior === 'crash') {
@@ -361,6 +371,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
             return;
           }
           const respond = () => {
+            const inputTokens = opts.inputTokens?.(idx) ?? 1200;
             io.emit({
               jsonrpc: '2.0',
               method: 'session/update',
@@ -375,11 +386,11 @@ function acpServer(opts: AcpDoubleOptions = {}) {
             reply({
               stopReason: 'end_turn',
               usage: {
-                inputTokens: 1200,
+                inputTokens,
                 outputTokens: 12,
                 cachedReadTokens: 0,
                 thoughtTokens: 10,
-                totalTokens: 1222,
+                totalTokens: inputTokens + 22,
               },
             });
           };
@@ -402,6 +413,7 @@ function acpServer(opts: AcpDoubleOptions = {}) {
     envs,
     createdSessions,
     promptedSessions,
+    promptedTexts,
     configCalls,
     closedSessions,
     cancelledSessions,
@@ -1279,5 +1291,167 @@ describe('GeminiPrimedSessions', () => {
     } finally {
       delete process.env[envKey];
     }
+  });
+});
+
+describe('GeminiPrimedSessions before turns', () => {
+  const spec = { key: 'k', instructions: 'i' };
+  const open = (opts: AcpDoubleOptions = {}) => {
+    const srv = acpServer(opts);
+    const sessions = new GeminiPrimedSessions({
+      cwd: makeTempDir(),
+      model: 'gemini-4-hydrogen',
+      cancelAckMs: 100,
+      spawn: srv.spawn,
+    });
+    cleanup.push(() => sessions.close());
+    return { srv, sessions };
+  };
+  /** Only the decision's own copy was closed, and nothing is left running. */
+  const expectClosed = async (
+    { srv, sessions }: ReturnType<typeof open>,
+    sessionId: string | undefined,
+  ) => {
+    await tick(10);
+    expect(srv.closedSessions).toEqual([String(sessionId)]);
+    expect(sessions.snapshot().active).toBe(0);
+  };
+
+  test.each([
+    { before: undefined },
+    { before: [] },
+  ])('$before is one turn, with no beforeTokens', async ({ before }) => {
+    const { srv, sessions } = open();
+    const seen: DecisionBeforeTurn[] = [];
+    const result = await sessions.decide(spec, {
+      input: 'only',
+      before,
+      onBeforeTurn: (turn) => seen.push(turn),
+    });
+    expect(result.content).toBe('reply:only');
+    expect('beforeTokens' in result).toBe(false);
+    expect(srv.promptedTexts).toEqual(['only']);
+    expect(seen).toEqual([]);
+  });
+
+  test('sends each message in order on one session, reports each turn before the next is sent, and never sums usage', async () => {
+    const opened = open({ inputTokens: (call) => call * 1000 });
+    const { srv, sessions } = opened;
+    const seen: Array<DecisionBeforeTurn & { sent: number }> = [];
+    const result = await sessions.decide(spec, {
+      before: ['a', 'b', 'c'],
+      input: 'final',
+      onBeforeTurn: (turn) => seen.push({ ...turn, sent: srv.promptedTexts.length }),
+    });
+
+    expect(srv.promptedTexts).toEqual(['a', 'b', 'c', 'final']);
+    expect(srv.promptedSessions).toEqual(Array(4).fill(result.threadId));
+    expect(seen.map(({ index, content, sent }) => ({ index, content, sent }))).toEqual([
+      { index: 0, content: 'reply:a', sent: 1 },
+      { index: 1, content: 'reply:b', sent: 2 },
+      { index: 2, content: 'reply:c', sent: 3 },
+    ]);
+    expect(seen.map((turn) => turn.tokens?.input)).toEqual([1000, 2000, 3000]);
+    expect(result.beforeTokens?.map((tokens) => tokens?.input)).toEqual([1000, 2000, 3000]);
+    expect(result.tokens?.input).toBe(4000);
+    expect(result.content).toBe('reply:final');
+    await expectClosed(opened, result.threadId);
+
+    // The next decision gets a session of its own, so none of those turns reach it.
+    const next = await sessions.decide(spec, { input: 'next' });
+    expect(next.threadId).not.toBe(result.threadId);
+  });
+
+  test('a throwing onBeforeTurn sends nothing more, closes the session and rejects with that very error', async () => {
+    class IncompleteError extends Error {}
+    for (const thrown of [
+      new IncompleteError('rate limit 429'),
+      new DecisionError('caller', 'busy', 'not-dispatched', true),
+    ]) {
+      const opened = open();
+      const { srv, sessions } = opened;
+      const error = await sessions
+        .decide(spec, {
+          before: ['a', 'b'],
+          input: 'final',
+          onBeforeTurn: () => {
+            throw thrown;
+          },
+        })
+        .catch((e: unknown) => e);
+      expect(error).toBe(thrown);
+      expect(srv.promptedTexts).toEqual(['a']);
+      await expectClosed(opened, srv.promptedSessions[0]);
+      expect((await sessions.decide(spec, { input: 'after' })).content).toBe('reply:after');
+      expect(sessions.snapshot().generation).toBe(1);
+    }
+  });
+
+  test('an abort or deadline during a before turn cancels it and sends nothing more', async () => {
+    for (const reason of ['aborted', 'timeout'] as const) {
+      const opened = open({ behavior: (input) => (input === 'b' ? 'hang-ack-cancel' : 'answer') });
+      const { srv, sessions } = opened;
+      const controller = new AbortController();
+      const decision = sessions.decide(spec, {
+        before: ['a', 'b'],
+        input: 'final',
+        signal: controller.signal,
+        timeoutMs: reason === 'timeout' ? 60 : 5_000,
+        onBeforeTurn: () => {
+          if (reason === 'aborted') setTimeout(() => controller.abort(), 10);
+        },
+      });
+      await expect(decision).rejects.toMatchObject({
+        reason,
+        dispatch: 'attempted',
+        settled: true,
+      });
+      expect(srv.promptedTexts).toEqual(['a', 'b']);
+      expect(srv.cancelledSessions).toEqual([String(srv.promptedSessions[0])]);
+      await expectClosed(opened, srv.promptedSessions[0]);
+    }
+  });
+
+  test('one deadline covers all turns', async () => {
+    const { srv, sessions } = open({ behavior: () => 'slow' });
+    await expect(
+      sessions.decide(spec, { before: ['a', 'b', 'c'], input: 'final', timeoutMs: 150 }),
+    ).rejects.toMatchObject({ reason: 'timeout', dispatch: 'attempted' });
+    expect(srv.promptedTexts).not.toContain('final');
+  });
+
+  test('an abort, deadline or close between turns is attempted, since a before turn was already sent', async () => {
+    for (const reason of ['aborted', 'timeout', 'closed'] as const) {
+      const { srv, sessions } = open();
+      const controller = new AbortController();
+      const error = await sessions
+        .decide(spec, {
+          before: ['a'],
+          input: 'final',
+          signal: controller.signal,
+          timeoutMs: reason === 'timeout' ? 100 : 5_000,
+          onBeforeTurn: () => {
+            if (reason === 'aborted') controller.abort();
+            if (reason === 'timeout') Bun.sleepSync(120);
+            if (reason === 'closed') void sessions.close();
+          },
+        })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(DecisionError);
+      expect(error).toMatchObject({ reason, dispatch: 'attempted' });
+      expect((error as DecisionError).admissionId).toBeString();
+      expect(srv.promptedTexts).toEqual(['a']);
+    }
+  });
+
+  test('a tool call in a before turn is a violation', async () => {
+    const { srv, sessions } = open({
+      behavior: (input) => (input === 'a' ? 'tool-call' : 'answer'),
+    });
+    await expect(sessions.decide(spec, { before: ['a'], input: 'final' })).rejects.toMatchObject({
+      reason: 'violation',
+      dispatch: 'attempted',
+    });
+    expect(srv.promptedTexts).toEqual(['a']);
   });
 });

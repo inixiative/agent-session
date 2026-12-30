@@ -258,6 +258,16 @@ function host(
 const spec = { key: 't1:aux:domain:api', instructions: 'ROLE', context: 'DOMAIN CACHE' };
 
 describe('CodexPrimedSessions', () => {
+  test('refuses `before` turns unsent, and treats an empty list as none', async () => {
+    const d = appServer();
+    const { h } = host(d);
+    const error = await h.decide(spec, { input: 'q', before: ['a'] }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DecisionError);
+    expect(error).toMatchObject({ reason: 'violation', dispatch: 'not-dispatched', settled: true });
+    expect(d.requests('turn/start')).toHaveLength(0);
+    expect((await h.decide(spec, { input: 'q', before: [] })).content).toContain('q');
+  });
+
   test('validates model and effort before even a primer on a subscription', async () => {
     for (const invalid of [{ model: 'absent' }, { effort: 'high' }]) {
       const d = appServer();

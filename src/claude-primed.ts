@@ -45,6 +45,7 @@ import {
   type PrimedSnapshot,
   type PrimeSpec,
   primeHash,
+  refuseBefore,
   Slots,
 } from './primed';
 
@@ -178,6 +179,8 @@ export class ClaudePrimedSessions implements PrimedSessions {
       return Promise.reject(
         new DecisionError('Invalid decision request', 'admission', 'not-dispatched', true),
       );
+    const refused = refuseBefore('ClaudePrimedSessions', request);
+    if (refused) return Promise.reject(refused);
     const started = Date.now(),
       deadline = started + (request.timeoutMs ?? this._config.timeoutMs);
     this._idleTimer ??= setInterval(

@@ -4,6 +4,7 @@ import {
   CLAUDE_DECISION_CACHE_ENV,
   CLAUDE_TEXT_ONLY_ARGS,
   ClaudePrimedSessions,
+  DecisionError,
   nativeModelMissing,
   type PrimedEvent,
 } from '../src';
@@ -195,6 +196,16 @@ const specSystemPrompt =
   'BASE\n\nROLE\n\nStanding context for the decisions that follow:\n\nDOMAIN CACHE';
 
 describe('ClaudePrimedSessions', () => {
+  test('refuses `before` turns unsent, and treats an empty list as none', async () => {
+    const cli = claudeCli();
+    const { h } = host(cli);
+    const error = await h.decide(spec, { input: 'q', before: ['a'] }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DecisionError);
+    expect(error).toMatchObject({ reason: 'violation', dispatch: 'not-dispatched', settled: true });
+    expect(cli.spawns).toHaveLength(0);
+    expect((await h.decide(spec, { input: 'q', before: [] })).content).toContain('q');
+  });
+
   test("holds a key's stable text in the system prompt and runs each decision in a fresh non-persisted session", async () => {
     const cli = claudeCli();
     const { h } = host(cli);

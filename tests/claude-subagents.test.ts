@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { ClaudeSubagentSessions, type PrimedEvent } from '../src';
+import { ClaudeSubagentSessions, DecisionError, type PrimedEvent } from '../src';
 import { fakeProcess, tick } from './helpers/fake-process';
 
 const cleanup: Array<() => Promise<void> | void> = [];
@@ -356,6 +356,16 @@ const role = (domain: string) => ({
 });
 
 describe('ClaudeSubagentSessions', () => {
+  test('refuses `before` turns unsent, and treats an empty list as none', async () => {
+    const cli = dispatcherCli();
+    const { h } = host(cli);
+    const error = await h.decide(role('a'), { input: 'q', before: ['a'] }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DecisionError);
+    expect(error).toMatchObject({ reason: 'violation', dispatch: 'not-dispatched', settled: true });
+    expect(cli.spawns).toHaveLength(0);
+    expect((await h.decide(role('a'), { input: 'q', before: [] })).content).toContain('q');
+  });
+
   test('decisions of one group fan out in one turn; each subagent receives exactly its input', async () => {
     const cli = dispatcherCli({ prompt: 'the dispatcher wrote this' });
     const { h } = host(cli);
