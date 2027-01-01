@@ -114,6 +114,8 @@ export interface ClaudeCodeSessionConfig {
   permissionMode?: string;
   /** Default per-send timeout in ms. Defaults to 600000 (10 min). */
   timeout?: number;
+  /** Startup control-protocol `initialize` timeout in ms (toolGate / extension). Defaults to 60000. */
+  initializeTimeoutMs?: number;
   /**
    * Base context to pre-load at session startup.
    *
@@ -454,6 +456,7 @@ export class ClaudeCodeSession implements HarnessSession {
   private _textOnly: boolean;
   private _persistSession: boolean;
   private _toolGate: boolean;
+  private _initializeTimeoutMs: number;
   private _gates = new ToolGates();
   private _extension?: ClaudeSessionExtension;
   /** The private directory holding the extension's agent definitions while a process runs. */
@@ -568,6 +571,13 @@ export class ClaudeCodeSession implements HarnessSession {
     this._maxTurns = config?.maxTurns === undefined ? 25 : config.maxTurns;
     this._permissionMode = config?.permissionMode ?? 'bypassPermissions';
     this._defaultTimeout = config?.timeout ?? 600_000;
+    if (
+      config?.initializeTimeoutMs !== undefined &&
+      (!Number.isFinite(config.initializeTimeoutMs) || config.initializeTimeoutMs <= 0)
+    ) {
+      throw new Error('initializeTimeoutMs must be a positive finite number');
+    }
+    this._initializeTimeoutMs = config?.initializeTimeoutMs ?? 60_000;
     this._baseContext = config?.baseContext;
     this._externalSessionId = config?.externalSessionId;
     this._spawn = config?.spawn;
@@ -866,7 +876,7 @@ export class ClaudeCodeSession implements HarnessSession {
                 }
               : {}),
           },
-          30_000,
+          this._initializeTimeoutMs,
         );
       } catch (error) {
         this.kill();
@@ -1060,6 +1070,7 @@ export class ClaudeCodeSession implements HarnessSession {
       maxTurns: this._maxTurns,
       permissionMode: this._permissionMode,
       timeout: this._defaultTimeout,
+      initializeTimeoutMs: this._initializeTimeoutMs,
       baseContext: opts?.baseContext ?? this._baseContext,
       externalSessionId: this._externalSessionId,
       spawn: opts?.spawn ?? this._spawn,
