@@ -412,6 +412,33 @@ describe('ClaudeInSessionDecisions', () => {
     expect(served.content).toBe('ANS:q');
   });
 
+  test('initializeTimeoutMs bounds startup registration wait and rejects invalid values', async () => {
+    expect(() => new ClaudeCodeSession({ initializeTimeoutMs: 0 })).toThrow(
+      /initializeTimeoutMs must be a positive finite number/,
+    );
+    expect(() => new ClaudeCodeSession({ initializeTimeoutMs: -5 })).toThrow(
+      /initializeTimeoutMs must be a positive finite number/,
+    );
+    const session = new ClaudeCodeSession({
+      cwd: '/tmp',
+      initializeTimeoutMs: 40,
+      spawn: () =>
+        ({
+          pid: 1,
+          stdin: { write() {}, flush() {}, end() {} },
+          stdout: new ReadableStream({ start() {} }),
+          stderr: new ReadableStream({ start() {} }),
+          exited: new Promise<number>(() => {}),
+          kill() {},
+        }) as never,
+    });
+    const host = new ClaudeInSessionDecisions({ model: 'claude-haiku-5-5' });
+    session.extend(host);
+    await expect(session.start()).rejects.toThrow(
+      'Extension registration failed: Control request initialize timed out',
+    );
+  });
+
   test('launch carries generic agents, the SDK server and per-task stop', async () => {
     const { cli } = await setup();
     expect(Object.keys(cli.agents[0]!)).toEqual([
