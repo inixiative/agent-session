@@ -1,6 +1,7 @@
 // One-shot account limit reads without a model turn: a short-lived native
 // process asks the runtime for its usage, then exits. Account identity is not read.
 
+import { AGY_COMPETING_ENV } from './acp-protocol';
 import { ClaudeCodeSession, type ClaudeCodeSessionConfig } from './claude-code-session';
 import type { CodexSpawn } from './codex-session';
 import type { PipedSubprocess } from './harness-session';
@@ -85,7 +86,9 @@ export async function probeGeminiLimits(
 ): Promise<LimitSnapshot | undefined> {
   const timeoutMs = options.timeoutMs ?? 15_000;
   const argv = [options.bin ?? 'agy', 'usage'];
-  const env = buildStrippedEnv(options.env, []);
+  const env = buildStrippedEnv(options.env, AGY_COMPETING_ENV, {
+    AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+  });
   const cwd = options.cwd ?? process.cwd();
   let proc: PipedSubprocess | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
