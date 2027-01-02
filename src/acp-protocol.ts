@@ -41,17 +41,21 @@ export const GEMINI_CLI_COMPETING_ENV: readonly string[] = Object.freeze([
 
 /**
  * Inherited env vars that would override Antigravity subscription auth with a
- * metered API key, service account, GCP project, Vertex AI, or auth override.
- * Stripped by default in `agyAcpLaunch`.
+ * metered API key, service account, GCP project, Vertex AI, auth override, or
+ * a parent Antigravity harness's isolated profile/token storage.
+ * Stripped by default in `agyAcpLaunch` and `probeGeminiLimits`.
  */
 export const AGY_COMPETING_ENV: readonly string[] = Object.freeze([
   ...GEMINI_CLI_COMPETING_ENV,
   'AGY_ACP_CCPA_PROJECT',
   'AGY_ACP_ENABLE_OAUTH',
   'AGY_ACP_FORCE_FILE_STORAGE',
+  'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
   'AGY_ADC_AUTH',
   'AGY_LLM_GATEWAY_URL',
   'AGY_LLM_GATEWAY_API_KEY',
+  'ANTIGRAVITY_APP_DATA_DIR',
+  'GEMINI_HOME',
   'GOOGLE_GEMINI_BASE_URL',
   'CLOUD_CODE_URL',
   'USER_INFO_OVERRIDE_URL',

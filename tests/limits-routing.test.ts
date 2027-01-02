@@ -278,6 +278,48 @@ describe('limit snapshots', () => {
     expect(missing).toBeUndefined();
     expect(typeof probeLimits).toBe('function');
   });
+
+  test('probeGeminiLimits strips competing and nested Antigravity harness env vars', async () => {
+    const keys = [
+      'GEMINI_HOME',
+      'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
+      'AGY_ACP_FORCE_FILE_STORAGE',
+      'ANTIGRAVITY_APP_DATA_DIR',
+      'GEMINI_API_KEY',
+    ] as const;
+    const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    for (const k of keys) process.env[k] = `leaked-${k}`;
+    let seenEnv: Record<string, string | undefined> = {};
+    try {
+      const snap = await probeGeminiLimits({
+        spawn: ((_argv: string[], opts: { env: Record<string, string | undefined> }) => {
+          seenEnv = opts.env;
+          return {
+            stdin: { write() {}, end() {} },
+            stdout: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode('Gemini Models\tWeekly Limit Remaining\t95%\n'),
+                );
+                controller.close();
+              },
+            }),
+            stderr: new ReadableStream({ start: (c) => c.close() }),
+            exited: Promise.resolve(0),
+            kill() {},
+          };
+        }) as never,
+      });
+      expect(snap?.windows[0]).toMatchObject({ id: 'weekly', usedPercent: 5 });
+      for (const k of keys) expect(seenEnv[k]).toBeUndefined();
+      expect(seenEnv.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('1');
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });
 
 // Draft tests from foundry-jev-routing a60c664, unchanged in substance.

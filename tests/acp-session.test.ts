@@ -1570,4 +1570,45 @@ describe('AcpSession', () => {
       }
     }
   });
+
+  test('agyAcpLaunch strips nested parent-harness profile and token-storage env vars', async () => {
+    let seenEnv: Record<string, string | undefined> = {};
+    const fake = fakeProcess((m: Record<string, unknown>, io) => {
+      if (m.method === 'initialize') {
+        io.emit({
+          jsonrpc: '2.0',
+          id: m.id,
+          result: { protocolVersion: 1, agentCapabilities: {} },
+        });
+      } else if (m.method === 'session/new') {
+        io.emit({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'agy-nested' } });
+      }
+    });
+    const keys = [
+      'GEMINI_HOME',
+      'AGY_CLI_FORCE_FILE_TOKEN_STORAGE',
+      'AGY_ACP_FORCE_FILE_STORAGE',
+      'ANTIGRAVITY_APP_DATA_DIR',
+    ] as const;
+    const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    for (const k of keys) process.env[k] = `leaked-${k}`;
+    try {
+      const session = new AcpSession(
+        agyAcpLaunch({
+          spawn: (_cmd, opts) => {
+            seenEnv = opts.env;
+            return fake.proc;
+          },
+        }),
+      );
+      sessions.push(session);
+      await session.start();
+      for (const k of keys) expect(seenEnv[k]).toBeUndefined();
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });
